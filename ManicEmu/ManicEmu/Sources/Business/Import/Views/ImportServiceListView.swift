@@ -40,7 +40,8 @@ class ImportServiceListView: BaseView {
                         .iconTitleChevronCell(title: R.string.localizable.fetchGamesFromMeloNX()),
                         .iconTitleChevronCell(title: R.string.localizable.fetchGamesFromXeniOS()),
                         .iconTitleChevronCell(title: R.string.localizable.fetchGamesFromDukeX()),
-                        .iconTitleChevronCell(title: R.string.localizable.fetchGamesFromARMSX2())
+                        .iconTitleChevronCell(title: R.string.localizable.fetchGamesFromARMSX2()),
+                        .iconTitleChevronCell(title: R.string.localizable.fetchGamesFromMeloCafe())
                      ])
                 ], completion: { indexPath in
                     guard let indexPath else { return }
@@ -48,7 +49,7 @@ class ImportServiceListView: BaseView {
                         AddUrlGameView.show()
                         return
                     }
-                    let types: [EmulatorInteractionKit.EmulatorType] = [.meloNX, .xeniOS, .dukeX, .armsx2]
+                    let types: [EmulatorInteractionKit.EmulatorType] = [.meloNX, .xeniOS, .dukeX, .armsx2, .melocafe]
                     if types.indices.contains(indexPath.row) {
                         EmulatorInteractionKit.fetchGames(type: types[indexPath.row])
                     }
@@ -72,6 +73,9 @@ class ImportServiceListView: BaseView {
         view.delegate = self
         view.contentInset = getCollectionViewContentInset()
         view.isFocusable = true
+        if UIDevice.isPhoneDuo {
+            view.insetsLayoutMarginsFromSafeArea = false
+        }
         return view
     }()
     
@@ -120,10 +124,37 @@ class ImportServiceListView: BaseView {
         }
         
         addSubview(importNavigationView)
-        importNavigationView.snp.makeConstraints { make in
-            make.leading.trailing.equalToSuperview()
+        updateNavigationViewConstraints()
+    }
+    
+    private func updateNavigationViewConstraints() {
+        importNavigationView.snp.remakeConstraints { make in
+            if UIDevice.isPhoneDuoOuter && UIDevice.currentOrientation == .landscapeRight {
+                if let cameraArea = DuoLayoutKit.sideStrip()?.cameraArea() {
+                    make.leading.equalToSuperview().inset(cameraArea.width - R.Size.ContentSpaceMedium)
+                    make.top.equalToSuperview().offset((cameraArea.height - R.Size.NavigationHeight)/2)
+                } else {
+                    make.leading.equalToSuperview().inset(R.Size.iPhoneDuoOuterCameraEdge + R.Size.iPhoneDuoOuterCameraSize.width - R.Size.ContentSpaceMedium)
+                    make.top.equalToSuperview().offset(R.Size.iPhoneDuoOuterCameraEdge)
+                }
+                make.trailing.equalToSuperview()
+            } else {
+                make.leading.trailing.equalToSuperview()
+                make.top.equalToSuperview().offset(R.Size.ContentInsetTop(window: hostingWindow))
+            }
             make.height.equalTo(R.Size.NavigationHeight)
-            make.top.equalToSuperview().offset(UIDevice.isPhone && UIDevice.isLandscape ? 0 : R.Size.ContentInsetTop)
+        }
+    }
+    
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if UIDevice.isPhone {
+            importNavigationView.snp.updateConstraints { make in
+                make.top.equalToSuperview().offset(R.Size.ContentInsetTop(window: hostingWindow))
+            }
+        }
+        if UIDevice.isPhoneDuo {
+            updateNavigationViewConstraints()
         }
     }
     
@@ -131,14 +162,25 @@ class ImportServiceListView: BaseView {
         fatalError("init(coder:) has not been implemented")
     }
     
+    private var isLandscapeLayout: Bool {
+        var isLandscape = preferredLayoutStyle == .landscape
+        if isLandscape, UIDevice.isPad, isWindowHasEnoughSpaceforIpadMultiColumnLayout {
+            isLandscape = false
+        }
+        return isLandscape
+    }
+    
     private func createLayout() -> UICollectionViewLayout {
-        let layout = UICollectionViewCompositionalLayout { sectionIndex, env in
-            
+        let configuration = UICollectionViewCompositionalLayoutConfiguration()
+        configuration.contentInsetsReference = UIDevice.isPhoneDuo ? .none : .safeArea
+        let layout = UICollectionViewCompositionalLayout(sectionProvider: { [weak self] sectionIndex, env in
+            guard let self else { return nil }
+            let isLandscape = self.isLandscapeLayout
             let widthDimension: NSCollectionLayoutDimension
             if sectionIndex == 0 {
-                widthDimension = .fractionalWidth(UIDevice.isLandscape ? 0.5 : 1)
+                widthDimension = .fractionalWidth(isLandscape ? 0.5 : 1)
             } else {
-                widthDimension = .fractionalWidth(UIDevice.isLandscape ? 0.25 : 0.5)
+                widthDimension = .fractionalWidth(isLandscape ? 0.25 : 0.5)
             }
             
             let heightDimension: NSCollectionLayoutDimension
@@ -156,9 +198,9 @@ class ImportServiceListView: BaseView {
             //group
             let count: Int
             if sectionIndex == 0 {
-                count = UIDevice.isLandscape ? 2 : 1
+                count = isLandscape ? 2 : 1
             } else {
-                count = UIDevice.isLandscape ? 4 : 2
+                count = isLandscape ? 4 : 2
             }
             let groupLayoutSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
                                                          heightDimension: heightDimension)
@@ -185,7 +227,7 @@ class ImportServiceListView: BaseView {
             }
             return section
             
-        }
+        }, configuration: configuration)
         return layout
     }
     
@@ -196,30 +238,32 @@ class ImportServiceListView: BaseView {
     }
     
     private func getCollectionViewContentInset() -> UIEdgeInsets {
-        var top = R.Size.ContentInsetTop
-        if UIDevice.isLandscape {
+        var top = R.Size.ContentInsetTop(window: hostingWindow)
+        if isLandscapeLayout {
             top += (R.Size.NavigationHeight + R.Size.ContentSpaceLarge)
         }
-        let bottom = R.Size.ContentInsetBottom + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge
+        if UIDevice.isPhoneDuoOuter && UIDevice.currentOrientation == .landscapeRight {
+            top += R.Size.ContentSpaceLarge
+        }
+        let bottom = R.Size.ContentInsetBottom(window: hostingWindow) + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge
         return .insets(top: top, bottom: bottom)
     }
 }
 
 extension ImportServiceListView: ViewTransition {
-    func viewWillTransition() {
-        if let cell = collectionView.cellForItem(at: IndexPath(row: 0, section: 0)) as? ImportMottoCollectionViewCell {
-            cell.updateViews()
-        }
-    }
-    
     func viewAlongsideTransition() {
+        if let cell = collectionView.cellForItem(at: IndexPath(row: 0, section: 0)) as? ImportMottoCollectionViewCell {
+            cell.updateViews(isLandscape: isLandscapeLayout)
+        }
         if UIDevice.isPhone {
             importNavigationView.snp.updateConstraints { make in
-                make.top.equalToSuperview().offset(UIDevice.isPhone && UIDevice.isLandscape ? 0 : R.Size.ContentInsetTop)
+                make.top.equalToSuperview().offset(UIDevice.isPhone && isLandscapeLayout ? 0 : R.Size.ContentInsetTop(window: hostingWindow))
             }
-        } else if UIDevice.isPad, UIDevice.isLandscape {
-            collectionView.contentInset = getCollectionViewContentInset()
         }
+        collectionView.contentInset = getCollectionViewContentInset()
+        collectionView.reloadData({ [weak self] in
+            self?.collectionView.scrollToTop()
+        })
     }
 }
 
@@ -253,7 +297,7 @@ extension ImportServiceListView: UICollectionViewDataSource {
                     let enableSelectedEffect = WebServer.shard.isRunning ? true : false
                     if isOn {
                         cell?.enablePressEffect = enableSelectedEffect
-                        WebServer.shard.start()
+                        WebServer.shard.start(in: self?.hostingWindowScene)
                         service?.detail = R.string.localizable.importServiceListWiFiOnDetail(WebServer.shard.ipAddress)
                     } else {
                         cell?.enablePressEffect = enableSelectedEffect
@@ -309,7 +353,7 @@ extension ImportServiceListView: UICollectionViewDelegate {
         }
         if indexPath.section == 0, indexPath.row == 1 {
             //files
-            FilesImporter.shared.presentImportController()
+            FilesImporter.shared.presentImportController(in: hostingWindowScene)
             return
         }
         
@@ -324,12 +368,12 @@ extension ImportServiceListView: UICollectionViewDelegate {
             
         case .paste:
             //读取粘贴板
-            PasteImporter.paste()
+            PasteImporter.paste(in: hostingWindowScene)
             
         case .googledrive, .dropbox, .onedrive, .baiduyun, .aliyun:
             
             if !PurchaseManager.isMember {
-                topViewController()?.present(PurchaseViewController(featuresType: .import), animated: true)
+                topViewController(in: hostingWindowScene)?.present(PurchaseViewController(featuresType: .import), animated: true)
                 return
             }
             
@@ -345,7 +389,7 @@ extension ImportServiceListView: UICollectionViewDelegate {
         case .samba, .webdav, .romm:
             
             if !PurchaseManager.isMember {
-                topViewController()?.present(PurchaseViewController(featuresType: .import), animated: true)
+                topViewController(in: hostingWindowScene)?.present(PurchaseViewController(featuresType: .import), animated: true)
                 return
             }
             

@@ -1,5 +1,5 @@
 {
-  "originHash" : "5032f210fe15fb4a7a035a7e3bbd65cfadd94b6e5c55ddc5f5526be889b95aa9",
+  "originHash" : "72a2ab0a463e3f154de6e82416d737a273b094475465dbded94e4a88b6561aef",
   "pins" : [
     {
       "identity" : "attributedstring",
@@ -102,10 +102,10 @@
     {
       "identity" : "device",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Ekhoo/Device.git",
+      "location" : "https://github.com/Daiuno/Device.git",
       "state" : {
         "branch" : "master",
-        "revision" : "71e601c9b2ad1ca413b69cdab52009f78625060f"
+        "revision" : "d5721be56fa0d5abcc2c89e227f5759c2c4cb5c6"
       }
     },
     {
@@ -381,10 +381,10 @@
     {
       "identity" : "plzmasdk",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/OlehKulykov/PLzmaSDK.git",
+      "location" : "https://github.com/Daiuno/PLzmaSDK.git",
       "state" : {
-        "revision" : "d42ec415ffa0fa45bafd09b9e36e7bf8dfc6c136",
-        "version" : "1.5.0"
+        "branch" : "master",
+        "revision" : "bf5378f2256fec18799f98efb74a1ff6dcec07a6"
       }
     },
     {
@@ -402,7 +402,7 @@
       "location" : "https://github.com/Daiuno/realm-core.git",
       "state" : {
         "branch" : "manicemu",
-        "revision" : "51524f01d0a84c51fe09ab5808830e2f39093d57"
+        "revision" : "c78e4707b7dd19a2f0a20b4d10aed09f0bae8a8d"
       }
     },
     {

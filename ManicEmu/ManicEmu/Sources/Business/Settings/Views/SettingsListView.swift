@@ -13,7 +13,7 @@ import MessageUI
 
 class SettingsListView: BaseView {
     enum SectionIndex: Int, CaseIterable {
-        case top, general, advance, support, others, bottom
+        case top, general, advance, support, others, moreFromManic, bottom
         var title: String {
             switch self {
             case .top, .bottom:
@@ -26,6 +26,8 @@ class SettingsListView: BaseView {
                 R.string.localizable.supportSettingTitle()
             case .others:
                 R.string.localizable.othersSettingTitle()
+            case .moreFromManic:
+                R.string.localizable.moreFromManic()
             }
         }
     }
@@ -59,7 +61,7 @@ class SettingsListView: BaseView {
         }
         
         for section in SectionIndex.allCases {
-            if section == .top || section == .bottom {
+            if section == .top || section == .bottom || section == .moreFromManic {
                 datas[section] = []
                 
             } else if section == .general {
@@ -169,7 +171,7 @@ class SettingsListView: BaseView {
     }
     
     private func getNavigation() -> ASListPage.Navigation? {
-        if UIDevice.isPhone, UIDevice.isLandscape {
+        if (UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen), preferredLayoutStyle == .landscape {
             return nil
         }
         var navigationText = ASText.extraLargeText(R.string.localizable.tabbarTitleSettings())
@@ -187,7 +189,7 @@ class SettingsListView: BaseView {
             case .top:
                 sections.append(ASListPage.Section(cells: [.custom(topView)],
                                                    decoration: .init(enable: false),
-                                                   itemLayout: .fixedHeight((UIDevice.isPhone && UIDevice.isLandscape) ? 165 : 301)))
+                                                   itemLayout: .fixedHeight(((UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen) && preferredLayoutStyle == .landscape) ? 165 : 301)))
                 
             case .general, .advance, .support, .others:
                 var header: ASListPage.Supplementary? = nil
@@ -196,6 +198,13 @@ class SettingsListView: BaseView {
                 }
                 let section = ASListPage.Section(cells: settingItems.map({ $0.cellData }), header: header)
                 sections.append(section)
+                
+            case .moreFromManic:
+                let promo = SettingsBitBopPromoView()
+                sections.append(ASListPage.Section(cells: [.custom(promo)],
+                                                   header: .defaultHeader(title: sectionIndex.title),
+                                                   decoration: .init(enable: false),
+                                                   itemLayout: .fixedHeight(100)))
                 
             case .bottom:
                 var cellHeight = 479.0
@@ -211,18 +220,17 @@ class SettingsListView: BaseView {
         
         let listBottomInset = R.Size.ContentSpaceLarge + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge
         let pageTopInset: CGFloat
-        pageTopInset = UIDevice.isPhone && UIDevice.isLandscape ? 0 : R.Size.ContentInsetTop
+        pageTopInset = (UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen) && preferredLayoutStyle == .landscape ? 0 : R.Size.ContentInsetTop(window: hostingWindow)
         return ASListPage(navigation: getNavigation(),
                           sections: sections,
                           backgroundColor: .clear,
                           listInsets: .insets(bottom: listBottomInset),
-                          pageInsets: .insets(top: pageTopInset),
-                          enableSafeAreaBottomInsets: true)
+                          pageInsets: .insets(top: pageTopInset))
     }
     
     private func showMemberShip(featuresType: FeaturesType = .advance) {
 #if !SIDE_LOAD
-        topViewController()?.present(PurchaseViewController(featuresType: featuresType), animated: true)
+        topViewController(in: hostingWindowScene)?.present(PurchaseViewController(featuresType: featuresType), animated: true)
 #endif
     }
     
@@ -271,37 +279,38 @@ class SettingsListView: BaseView {
                     
                 case .general, .advance, .support, .others:
                     if let item = items[sectionIndex]?[indexPath.row] {
+                        guard let _ = hostingWindow else { return }
                         switch item.type {
                         case .retro:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(RetroAchievementsLaunchView(loginedAction: .jumpProfile, showClose: false))
                             } else {
                                 RetroAchievementsLaunchView.show(loginedAction: .jumpProfile)
                             }
                             
                         case .onlinePlay:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(OnlinePlaySettingView(showClose: false))
                             } else {
                                 OnlinePlaySettingView.show()
                             }
                             
                         case .bios:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(BIOSSelectionView(showClose: false))
                             } else {
                                 BIOSSelectionView.show()
                             }
                             
                         case .theme:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(ThemeSettingView(showClose: false))
                             } else {
                                 ThemeSettingView.show()
                             }
                             
                         case .FAQ:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(ASWebView(url: R.URLs.FAQ, showClose: false))
                             } else {
                                 ASWebView.show(url: R.URLs.FAQ)
@@ -312,13 +321,13 @@ class SettingsListView: BaseView {
                                 let mailController = MFMailComposeViewController()
                                 mailController.setToRecipients([R.Strings.SupportEmail])
                                 mailController.mailComposeDelegate = self
-                                topViewController(appController: true)?.present(mailController, animated: true)
+                                topApplicationViewController()?.present(mailController, animated: true)
                             } else {
                                 UIView.makeToast(message: R.string.localizable.noEmailSetting())
                             }
                             
                         case .shareApp:
-                            ShareManager.shareApp(senderForIpad: UIDevice.isPad ? self : nil)
+                            ShareManager.shareApp(senderForIpad: UIDevice.isPad ? self : nil, in: hostingWindowScene)
                             
                         case .qq:
                             UIApplication.shared.open(R.URLs.JoinQQ)
@@ -345,35 +354,35 @@ class SettingsListView: BaseView {
                             }
                             
                         case .userAgreement:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(ASWebView(url: R.URLs.TermsOfUse, showClose: false))
                             } else {
                                 ASWebView.show(url: R.URLs.TermsOfUse)
                             }
                             
                         case .privacyPolicy:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(ASWebView(url: R.URLs.PrivacyPolicy, showClose: false))
                             } else {
                                 ASWebView.show(url: R.URLs.PrivacyPolicy)
                             }
                             
                         case .about:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(ASWebView(url: R.URLs.AboutUS, showClose: false))
                             } else {
                                 ASWebView.show(url: R.URLs.AboutUS)
                             }
                             
                         case .triggerPro:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(TriggerProManageView(showClose: false))
                             } else {
                                 TriggerProManageView.show()
                             }
                             
                         case .skin:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(SkinSettingsView(showClose: false))
                             } else {
                                 SkinSettingsView.show()
@@ -381,7 +390,7 @@ class SettingsListView: BaseView {
                             
                         case .iCloud:
 #if !SIDE_LOAD
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(ICloudSettingView(showClose: false))
                             } else {
                                 ICloudSettingView.show()
@@ -389,14 +398,14 @@ class SettingsListView: BaseView {
 #endif
                             
                         case .jit:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(JITSettingView(showClose: false))
                             } else {
                                 JITSettingView.show()
                             }
                             
                         case .shaders:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(ShaderListView(initType: .normal, showClose: false))
                             } else {
                                 ShaderListView.show(initType: .normal)
@@ -406,7 +415,7 @@ class SettingsListView: BaseView {
                             UIApplication.shared.open(R.URLs.PlayCasePromo)
                             
                         case .globalCoreSwitch:
-                            if UIDevice.isPad {
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(GlobalCoreSwitchView(showClose: false))
                             } else {
                                 GlobalCoreSwitchView.show()
@@ -456,8 +465,15 @@ class SettingsListView: BaseView {
                             Settings.defalut.updateExtra(key: ExtraKey.skinSoundEffects.rawValue, value: value)
                             
                         case .coverScraping:
-                            if UIDevice.isPad {
-                                didTapDetailView?(GameCoverScrapingView(showClose: false))
+                            if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
+                                let realm = Database.realm
+                                let games = realm.objects(Game.self).where({ !$0.isDeleted })
+                                if games.count > 0 {
+                                    didTapDetailView?(GameCoverScrapingView(games: Array(games),
+                                                                            showClose: false))
+                                } else {
+                                    UIView.makeToast(message: R.string.localizable.transferPakNoGames())
+                                }
                             } else {
                                 GameCoverScrapingView.show()
                             }
@@ -467,7 +483,7 @@ class SettingsListView: BaseView {
                         }
                     }
                     
-                case .bottom:
+                case .moreFromManic, .bottom:
                     break
                 }
             }
@@ -503,5 +519,84 @@ extension SettingsListView: MFMailComposeViewControllerDelegate {
             controller.dismiss(animated: true)
         }
         
+    }
+}
+
+/// Settings promo for BitBop. Layout follows the Settings-BitBop card: 100pt, 20pt corners, logo on the right.
+private final class SettingsBitBopPromoView: BaseView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = R.Size.CornerRadiusLarge
+        clipsToBounds = true
+        
+        let backgroundView = UIImageView(image: R.image.bitbop_bg())
+        backgroundView.contentMode = .scaleAspectFill
+        addSubview(backgroundView)
+        backgroundView.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+        
+        let logoView = UIImageView(image: R.image.bitbop_logo())
+        logoView.contentMode = .scaleAspectFill
+        logoView.layer.cornerRadius = R.Size.CornerRadiusMedium
+        logoView.clipsToBounds = true
+        addSubview(logoView)
+        logoView.snp.makeConstraints { make in
+            make.trailing.equalToSuperview().inset(12)
+            make.centerY.equalToSuperview()
+            make.size.equalTo(60)
+        }
+        
+        let titleLabel = UILabel()
+        titleLabel.text = R.string.localizable.bitBopPromoTitle()
+        titleLabel.font = R.Font.Body(emphasis: true)
+        titleLabel.textColor = R.Color.LabelPrimary
+        titleLabel.numberOfLines = 1
+        addSubview(titleLabel)
+        titleLabel.snp.makeConstraints { make in
+            make.leading.equalToSuperview().offset(12)
+            make.trailing.equalTo(logoView.snp.leading).offset(-12)
+            make.top.equalToSuperview().offset(11)
+        }
+        
+        let detailLabel = UILabel()
+        detailLabel.text = R.string.localizable.bitBopPromoDetail()
+        detailLabel.font = R.Font.Caption()
+        detailLabel.textColor = R.Color.LabelSecondary
+        detailLabel.numberOfLines = 2
+        addSubview(detailLabel)
+        detailLabel.snp.makeConstraints { make in
+            make.leading.trailing.equalTo(titleLabel)
+            make.top.equalToSuperview().offset(31)
+        }
+        
+        let tryNowLabel = UILabel()
+        tryNowLabel.text = R.string.localizable.bitBopTryNow()
+        tryNowLabel.font = R.Font.Caption()
+        tryNowLabel.textColor = R.Color.BitBop
+        let tryNowView = UIView()
+        tryNowView.isUserInteractionEnabled = false
+        tryNowView.backgroundColor = R.Color.BitBop.withAlphaComponent(0.1)
+        tryNowView.layer.cornerRadius = 12
+        tryNowView.addSubview(tryNowLabel)
+        tryNowLabel.snp.makeConstraints { make in
+            make.leading.trailing.equalToSuperview().inset(10)
+            make.centerY.equalToSuperview()
+        }
+        addSubview(tryNowView)
+        tryNowView.snp.makeConstraints { make in
+            make.leading.equalTo(titleLabel)
+            make.top.equalToSuperview().offset(65)
+            make.height.equalTo(24)
+        }
+        
+        addTapGesture { _ in
+            UIDevice.generateHaptic()
+            BitBopKit.openBitBop()
+        }
+    }
+    
+    @MainActor required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 }

@@ -10,7 +10,9 @@
 import RealmSwift
 
 import IceCream
+#if !SIMULATOR
 import Citra
+#endif
 import SmartCodable
 import Kingfisher
 
@@ -182,7 +184,7 @@ class Game: Object, ObjectUpdatable {
         }
         
         var localUrl = URL(fileURLWithPath: R.Path.Data.appendingPathComponent(fileName))
-        
+#if !SIMULATOR
         if gameType == ._3ds,
            fileExtension.lowercased() == "app",
            let ciaPath = CitraCore.shared().getCIAContentPath(identifier: identifierFor3DS, isSdmc: true) {
@@ -209,7 +211,7 @@ class Game: Object, ObjectUpdatable {
                 return cueUrl
             }
         }
-        
+#endif
         return localUrl
     }
     
@@ -240,10 +242,12 @@ class Game: Object, ObjectUpdatable {
     //游戏自带存档路径
     var gameSaveUrl: URL {
         if gameType == ._3ds {
+#if !SIMULATOR
             //存档 sdmc/Nintendo 3DS/000...0/000...0/title/[game-TID-high]/[game-TID-low]/data/00000001/
             if let titlePath = CitraCore.shared().getTitlePath(identifier: identifierFor3DS, isSdmc: true) {
                 return URL(fileURLWithPath: titlePath.appendingPathComponent("data/00000001/"))
             }
+#endif
         }
         
         if gameType == .psp {
@@ -393,6 +397,9 @@ class Game: Object, ObjectUpdatable {
     }
     
     func isBIOSMissing(required: Bool = true) -> Bool {
+#if SIMULATOR
+        return false
+#endif
         let requireBIOS: [BIOSItem]
         if gameType == .mcd {
             if defaultCore == 2 {
@@ -1499,7 +1506,7 @@ class Game: Object, ObjectUpdatable {
                                                      storeValue: skinId)
             }
             
-            let prefferedEdgeSkin = SymbianOS.getOS(by: device).rawValue > SymbianOS.S60v3.rawValue
+            let preferredEdgeSkin = SymbianOS.getOS(by: device).rawValue > SymbianOS.S60v3.rawValue
             let realm = Database.realm
             var hadSetLandscapeSkin = false
             var hadSetPortraitSkin = false
@@ -1511,16 +1518,16 @@ class Game: Object, ObjectUpdatable {
                 //设置过横屏
                 hadSetLandscapeSkin = true
                 
-                if !prefferedEdgeSkin && skin.identifier == R.Strings.SymbianEdgeSkinIdentifier {
+                if !preferredEdgeSkin && skin.identifier == R.Strings.SymbianEdgeSkinIdentifier {
                     //要换成标准横屏
                     changeSkin(isLandScape: true, isFlex: false, isEdge: false)
-                } else if !prefferedEdgeSkin && skin.identifier == R.Strings.SymbianEdgeFlexSkinIdentifier {
+                } else if !preferredEdgeSkin && skin.identifier == R.Strings.SymbianEdgeFlexSkinIdentifier {
                     //切换到flex标准横屏
                     changeSkin(isLandScape: true, isFlex: true, isEdge: false)
-                } else if prefferedEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
+                } else if preferredEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
                     //切换Edge横屏
                     changeSkin(isLandScape: true, isFlex: false, isEdge: true)
-                } else if prefferedEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
+                } else if preferredEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
                     //切换Edge Flex横屏
                     changeSkin(isLandScape: true, isFlex: true, isEdge: true)
                 }
@@ -1532,16 +1539,16 @@ class Game: Object, ObjectUpdatable {
                let skin = realm.object(ofType: Skin.self, forPrimaryKey: skinId) {
                 //设置过竖屏
                 hadSetPortraitSkin = true
-                if !prefferedEdgeSkin && skin.identifier == R.Strings.SymbianEdgeSkinIdentifier {
+                if !preferredEdgeSkin && skin.identifier == R.Strings.SymbianEdgeSkinIdentifier {
                     //要换成标准竖屏
                     changeSkin(isLandScape: false, isFlex: false, isEdge: false)
-                } else if !prefferedEdgeSkin && skin.identifier == R.Strings.SymbianEdgeFlexSkinIdentifier {
+                } else if !preferredEdgeSkin && skin.identifier == R.Strings.SymbianEdgeFlexSkinIdentifier {
                     //切换到flex标准竖屏
                     changeSkin(isLandScape: false, isFlex: true, isEdge: false)
-                } else if prefferedEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
+                } else if preferredEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
                     //切换Edge竖屏
                     changeSkin(isLandScape: false, isFlex: false, isEdge: true)
-                } else if prefferedEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
+                } else if preferredEdgeSkin && skin.identifier == R.Strings.SymbianSkinIdentifier {
                     //切换Edge Flex竖屏
                     changeSkin(isLandScape: false, isFlex: true, isEdge: true)
                 }
@@ -1549,7 +1556,7 @@ class Game: Object, ObjectUpdatable {
             
             if !hadSetLandscapeSkin {
                 //需要设置横屏
-                if prefferedEdgeSkin {
+                if preferredEdgeSkin {
                     //切换Edge横屏
                     changeSkin(isLandScape: true, isFlex: false, isEdge: true)
                 } else {
@@ -1560,7 +1567,7 @@ class Game: Object, ObjectUpdatable {
             
             if !hadSetPortraitSkin {
                 //需要设置竖屏
-                if prefferedEdgeSkin {
+                if preferredEdgeSkin {
                     //切换Edge竖屏
                     changeSkin(isLandScape: false, isFlex: false, isEdge: true)
                 } else {
@@ -1660,7 +1667,9 @@ class Game: Object, ObjectUpdatable {
         return .S60v3
     }
     
-    func handleTapAction(forceQuick: Bool = false, saveState: GameSaveState? = nil) {
+    func handleTapAction(forceQuick: Bool = false,
+                         saveState: GameSaveState? = nil,
+                         in scene: UIWindowScene?) {
         if isNDSHomeMenuGame {
             let biosCompletion = gameType.isNDSBiosComplete()
             if (id == Game.DsHomeMenuPrimaryKey && !biosCompletion.isDSComplete) ||
@@ -1668,7 +1677,7 @@ class Game: Object, ObjectUpdatable {
                 // Prompt BIOS import when Home Menu BIOS files are missing.
                 BIOSSelectionView.show(gameType: gameType)
             } else {
-                PlayViewController.startGame(game: self, saveState: saveState)
+                PlayViewController.startGame(game: self, saveState: saveState, in: scene)
             }
         } else if isSymbianHomeMenu {
             SymbianFirmwareView.show()
@@ -1676,7 +1685,7 @@ class Game: Object, ObjectUpdatable {
             if isUrlGame {
                 EmulatorInteractionKit.openExternalGameURL(urlGameLaunchURL)
             } else {
-                PlayViewController.startGame(game: self, saveState: saveState)
+                PlayViewController.startGame(game: self, saveState: saveState, in: scene)
             }
         } else {
             if gameType == .unknown {

@@ -9,12 +9,14 @@ import UIKit
 import GameController
 import OAuthSwift
 import UniformTypeIdentifiers
+import ProHUD
 
 class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
     static weak var applicationScene: UIWindowScene?
     static weak var applicationWindow: UIWindow?
     var window: UIWindow?
     static var launchGameID: String? = nil
+    private var hingeChangeNotification: Any? = nil
     
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         if let windowScene = scene as? UIWindowScene {
@@ -23,6 +25,26 @@ class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
             ApplicationSceneDelegate.applicationWindow = window
             window?.tintColor = R.Color.Main
             installGamepadEventInteraction(on: window)
+            //setup ProHUD
+            AppContext.supportedInterfaceOrientations = {
+                OrientationLockPin.resolvedMask(for: nil)
+            }
+            if #available(iOS 26.0, *) {
+                AppContext.prefersInterfaceOrientationLocked = {
+                    if #available(iOS 27.1, *), DuoTabletopKit.isTabletopActive {
+                        return DuoTabletopKit.isTabletopOrientationLocked
+                    }
+                    return OrientationLockPin.prefersLocked
+                }
+            }
+            OrientationLockPin.onForcedLandscapeGeometry = {
+                AppContext.alignOverlayWindowsWithScene()
+            }
+            AppContext.prefersStatusBarHidden = { [weak self] presentedViewController in
+                guard let self else { return nil }
+                return UIViewController.shouldStatusBarHidden(window: self.window,
+                                                              presentedViewController: presentedViewController)
+            }
             let loadThenPresentHome = {
                 ResourcesKit.loadResources { isSuccess in
                     Database.setup {
@@ -61,12 +83,12 @@ class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
                         })
                         
 #if SIDE_LOAD
-                    StikJITHostCoordinator.shared.enableOnLaunchIfNeeded()
+                        StikJITHostCoordinator.shared.enableOnLaunchIfNeeded()
 #endif
-                    
                     }
                 }
             }
+            
             // Same unzip conditions as ResourcesKit; keep this read-only so the original extract path is unchanged.
             if Self.needsResourceExtract() {
                 window?.rootViewController = LaunchPlaceholderViewController()
@@ -76,8 +98,50 @@ class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
             } else {
                 loadThenPresentHome()
             }
+            
             let dropInteraction = UIDropInteraction(delegate: self)
             window?.addInteraction(dropInteraction)
+            
+            if #available(iOS 27.1, *), UIDevice.isPhoneDuo {
+                //Monitor changes to the hinge
+                window?.addInteraction(UIHingeInteraction(updateHandler: { interaction, update in
+                    DuoHingeKit.didHingeUpdate(interaction: interaction, update: update)
+                    DispatchQueue.once {
+                        /// try enter iPhone Duo Tabletop Mode
+                        if !PlayViewController.isGaming,
+                           UIDevice.isPhoneDuoInner,
+                           let hinge = DuoHingeKit.currentStatusHinge,
+                           hinge.status == .partiallyOpen {
+                            if UIDevice.isLandscape && !DuoTabletopKit.isTabletopMode {
+                                UIView.makeToast(message: R.string.localizable.tabletopModeDetected())
+                            } else {
+                                DuoTabletopKit.startTabletopMode()
+                            }
+                        }
+                    }
+                }))
+                hingeChangeNotification = NotificationCenter.default.addObserver(forName: R.NotificationName.DuoHingeChange, object: nil, queue: .main) { notification in
+                    guard !PlayViewController.isGaming else { return }
+                    if let transition = DuoHingeKit.transition(from: notification) {
+                        if transition.to.status == .partiallyOpen {
+                            if UIDevice.isLandscape && !DuoTabletopKit.isTabletopMode {
+                                UIView.makeToast(message: R.string.localizable.tabletopModeDetected())
+                                return
+                            } else {
+                                DuoTabletopKit.startTabletopMode()
+                            }
+                        } else if DuoTabletopKit.isTabletopMode {
+                            DuoTabletopKit.stopTabletopMode()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    func sceneDidDisconnect(_ scene: UIScene) {
+        if let hingeChangeNotification {
+            NotificationCenter.default.removeObserver(hingeChangeNotification)
         }
     }
     
@@ -121,6 +185,9 @@ class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
     
     func sceneDidBecomeActive(_ scene: UIScene) {
         FilesSyncManager.shared.handleDidBecomeActive()
+        if #available(iOS 27.1, *) {
+            DuoTabletopKit.resumeTabletopOnBecomeActiveIfNeeded()
+        }
     }
     
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -142,6 +209,8 @@ class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
                         EmulatorInteractionKit.processGames(type: .dukeX, callbackUrl: url)
                     } else if let host = url.host, host == R.Strings.ARMSX2Scheme {
                         EmulatorInteractionKit.processGames(type: .armsx2, callbackUrl: url)
+                    } else if let host = url.host, host == R.Strings.MeloCafeScheme {
+                        EmulatorInteractionKit.processGames(type: .melocafe, callbackUrl: url)
                     } else {
                         Self.launchGameID = url.lastPathComponent
                     }
@@ -154,7 +223,7 @@ class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
             Self.launchGameID = nil
             let realm = Database.realm
             if let game = realm.object(ofType: Game.self, forPrimaryKey: launchGameID) {
-                game.handleTapAction(forceQuick: true)
+                game.handleTapAction(forceQuick: true, in: nil)
             }
         }
         
@@ -187,11 +256,53 @@ class ApplicationSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 }
                 DispatchQueue.main.asyncAfter(delay: 1.5) {
                     if newFileUrls.count > 0 {
-                        FilesImporter.importFiles(urls: newFileUrls)
+                        FilesImporter.importFiles(urls: newFileUrls, in: nil)
                     }
                 }
             }
         }
+    }
+    
+    func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: any UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) {
+        if #available(iOS 26.0, tvOS 26.0, *) {
+            return
+        }
+        //Use this method to handle the following geometry changes in iOS26 and below.
+    }
+    
+    @available(iOS 26.0, tvOS 26.0, *)
+    func windowScene(_ windowScene: UIWindowScene, didUpdateEffectiveGeometry previousEffectiveGeometry: UIWindowScene.Geometry) {
+        if #available(iOS 27.1, *),
+            UIDevice.isPhoneDuoInnerFullScreen,
+            UIDevice.isPortrait,
+           let hinge = DuoHingeKit.currentStatusHinge,
+           hinge.status == .partiallyOpen,
+           !DuoTabletopKit.isTabletopMode,
+            let window = windowScene.keyWindow,
+            windowScene.screen.bounds.equalTo(window.bounds) {
+            DuoTabletopKit.startTabletopMode()
+        } else if #available(iOS 27.1, *),
+                  DuoTabletopKit.isTabletopMode,
+                  let hinge = DuoHingeKit.currentStatusHinge,
+                  hinge.status == .closed {
+            DuoTabletopKit.stopTabletopMode()
+        }
+        
+        guard #available(iOS 27.1, *), DuoTabletopKit.isTabletopActive else { return }
+        if windowScene.effectiveGeometry.interfaceOrientation == DuoTabletopKit.tabletopPendingOrientation {
+            DuoTabletopKit.finishTabletopOrientationFlip()
+        }
+        DuoTabletopKit.relayoutTabletopPanesIfNeeded()
+    }
+    
+    @available(iOS 27.0, tvOS 27.0, *)
+    func supportedInterfaceOrientations(for windowScene: UIWindowScene) -> UIInterfaceOrientationMask {
+        return OrientationLockPin.resolvedMask(for: window)
+    }
+    
+    @available(iOS 26.0, tvOS 26.0, *)
+    func preferredWindowingControlStyle(for windowScene: UIWindowScene) -> UIWindowScene.WindowingControlStyle {
+        return .minimal
     }
 }
 
@@ -257,7 +368,7 @@ extension ApplicationSceneDelegate: UIDropInteractionDelegate {
             // 所有操作完成后刷新UI
             dispatchGroup.notify(queue: .main) {
                 if urls.count > 0 {
-                    FilesImporter.importFiles(urls: urls, preErrors: errors)
+                    FilesImporter.importFiles(urls: urls, preErrors: errors, in: nil)
                 } else {
                     UIView.hideLoading()
                     UIView.makeToast(message: R.string.localizable.dropErrorLoadFailed())

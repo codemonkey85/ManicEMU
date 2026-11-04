@@ -92,7 +92,7 @@ class BaseViewController: UIViewController {
             view.insertSubview(maskView, at: 0)
             maskView.snp.makeConstraints { make in
                 make.leading.top.trailing.equalToSuperview()
-                make.height.equalTo(R.Size.PageBackgroundMaskHeight)
+                make.height.equalTo(R.Size.PageBackgroundMaskHeight(window: hostingWindow))
             }
             maskView.isHidden = !enableBackgroundMask
             backgroundMaskView = maskView
@@ -150,20 +150,25 @@ class BaseViewController: UIViewController {
         coordinator.animate(alongsideTransition: { [weak self] _ in
             self?.setPreferredContentSize()
             self?.backgroundMaskView?.snp.updateConstraints { make in
-                make.height.equalTo(R.Size.PageBackgroundMaskHeight)
+                make.height.equalTo(R.Size.PageBackgroundMaskHeight(window: self?.hostingWindow))
+            }
+        }, completion: { _ in
+            if #available(iOS 27.1, *) {
+                DuoTabletopKit.relayoutTabletopPanesIfNeeded()
             }
         })
     }
     
     override var prefersStatusBarHidden: Bool {
-        if UIDevice.isPad {
-            return UIDevice.isLandscape
+        if let shouldHidden = UIViewController.shouldStatusBarHidden(window: hostingWindow,
+                                                                     presentedViewController: presentedViewController) {
+            return shouldHidden
         }
         return super.prefersStatusBarHidden
     }
     
     fileprivate func setPreferredContentSize() {
-        if UIDevice.isPad {
+        if UIDevice.isPad || UIDevice.isPhoneDuoInnerFullScreen {
             if let _ = self.presentingViewController { //如果自己是被present出来的话 就执行
                 let size = R.Size.PreferredContentSize
                 if self.preferredContentSize != size {
@@ -196,9 +201,16 @@ class BaseViewController: UIViewController {
         return [.left, .right]
     }
     
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        OrientationLockPin.resolvedMask(for: hostingWindow)
+    }
+    
     @available(iOS 26.0, *)
     override var prefersInterfaceOrientationLocked: Bool {
-        OrientationLockPin.prefersLocked
+        if #available(iOS 27.1, *), DuoTabletopKit.isTabletopActive {
+            return DuoTabletopKit.isTabletopOrientationLocked
+        }
+        return OrientationLockPin.prefersLocked
     }
     
 }

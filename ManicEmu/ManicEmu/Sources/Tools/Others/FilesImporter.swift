@@ -13,7 +13,9 @@ import ZipArchive
 import ZIPFoundation
 import IceCream
 import SmartCodable
+#if !SIMULATOR
 import Citra
+#endif
 import PLzmaSDK
 import Unrar
 
@@ -22,21 +24,32 @@ class FilesImporter: NSObject {
     private override init() {}
     private var manualHandle: (([URL])->Void)? = nil
     private var cancelHandle: (() -> Void)? = nil
+    private weak var scene: UIWindowScene? = nil
     
     func presentImportController(supportedTypes: [UTType] = UTType.allTypes,
                                  allowsMultipleSelection: Bool = true,
                                  manualHandle: (([URL])->Void)? = nil,
                                  cancelHandle: (() -> Void)? = nil,
-                                 appControllerPresent: Bool = false) {
+                                 appControllerPresent: Bool = false,
+                                 in scene: UIWindowScene?) {
         let documentPickerViewController = UIDocumentPickerViewController(forOpeningContentTypes: supportedTypes, asCopy: true)
         documentPickerViewController.delegate = self
         documentPickerViewController.overrideUserInterfaceStyle = UIDevice.isDarkMode ? .dark : .light
         documentPickerViewController.allowsMultipleSelection = allowsMultipleSelection
-        documentPickerViewController.modalPresentationStyle = .formSheet
+        if #available(iOS 27.1, *), DuoTabletopKit.isTabletopMode {
+            documentPickerViewController.modalPresentationStyle = .overFullScreen
+        } else {
+            documentPickerViewController.modalPresentationStyle = .formSheet
+        }
         documentPickerViewController.sheetPresentationController?.preferredCornerRadius = R.Size.CornerRadiusLarge
-        topViewController(appController: appControllerPresent)?.present(documentPickerViewController, animated: true)
+        if appControllerPresent {
+            topApplicationViewController()?.present(documentPickerViewController, animated: true)
+        } else {
+            topViewController(in: scene)?.present(documentPickerViewController, animated: true)
+        }
         self.manualHandle = manualHandle
         self.cancelHandle = cancelHandle
+        self.scene = scene
     }
 }
 
@@ -46,7 +59,7 @@ extension FilesImporter: UIDocumentPickerDelegate {
             manualHandle?(urls)
             manualHandle = nil
         } else {
-            FilesImporter.importFiles(urls: urls)
+            FilesImporter.importFiles(urls: urls, in: scene)
         }
     }
     
@@ -91,6 +104,7 @@ extension FilesImporter {
     static func importFiles(urls: [URL],
                             preErrors: [ImportError] = [],
                             silentMode: Bool = PlayViewController.isGaming,
+                            in scene: UIWindowScene?,
                             importCompletion: (()->Void)? = nil) {
         if urls.isEmpty {
             UIView.hideLoading()
@@ -294,7 +308,7 @@ extension FilesImporter {
                             
                             group.notify(queue: .main) {
                                 //导入游戏成功
-                                if let home = topViewController(appController: true) as? HomeViewController,
+                                if let home = topApplicationViewController() as? HomeViewController,
                                     home.homeTabBar.currentSelection == .games {
                                     UIView.makeToast(message: R.string.localizable.importGameSuccessTitle())
                                 } else {
@@ -314,7 +328,7 @@ extension FilesImporter {
                                                      confirmAction: {
                                         UIView.hideAllAlert {
                                             if importGames.count == 1 {
-                                                startGame(gameId: importGames.first!.id)
+                                                startGame(gameId: importGames.first!.id, in: scene)
                                             } else {
                                                 NotificationCenter.default.post(name: R.NotificationName.HomeSelectionChange, object: HomeTabBar.BarSelection.games)
                                             }
@@ -362,7 +376,7 @@ extension FilesImporter {
                                              confirmTitle: confirmTitle,
                                              confirmAction: {
                                 UIView.hideAllAlert {
-                                    startGame(gameId: importGameSaves.first!.id)
+                                    startGame(gameId: importGameSaves.first!.id, in: scene)
                                 }
                             })
                         } else if importGameSaves.count > 0 || importGames.count > 0 || importSkins.count > 0 {
@@ -405,10 +419,10 @@ extension FilesImporter {
         }
     }
     
-    private static func startGame(gameId: String) {
+    private static func startGame(gameId: String, in scene: UIWindowScene?) {
         let realm = Database.realm
         if let game = realm.object(ofType: Game.self, forPrimaryKey: gameId) {
-            game.handleTapAction()
+            game.handleTapAction(in: scene)
         }
     }
     
@@ -459,8 +473,15 @@ extension FilesImporter {
             var ciaTitleUrl: URL? = nil
             let originalUrl = url
             var url = url
+#if !SIMULATOR
             var threeDSGameInfo: CitraGameInformation? = nil
             if FileType.get3DSExtensions().contains([url.pathExtension.lowercased()]) {
+                if ThreeDS.isEncryptedROM(at: url), !ThreeDS.hasAesKeys {
+                    Log.debug("Encrypted 3DS ROM imported without aes_keys.txt")
+                    Self.discardRommPending(fileName: originalUrl.lastPathComponent)
+                    completion?(nil, nil, .decryptFailed(fileName: url.lastPathComponent))
+                    return
+                }
                 if url.pathExtension.lowercased() == "cia" {
                     Log.debug("开始安装")
                     let status = CitraCore.shared().importGame(at: url)
@@ -515,6 +536,7 @@ extension FilesImporter {
                     return
                 }
             }
+#endif
             
             if let hash = FileHashUtil.truncatedHash(url: url) {
                 guard tryBeginProcessing(hash) else {
@@ -588,7 +610,7 @@ extension FilesImporter {
                     game.name = originalUrl.deletingPathExtension().lastPathComponent
                     game.fileExtension = url.pathExtension
                     game.importDate = Date()
-                    
+#if !SIMULATOR
                     //handle 3ds game info
                     if let threeDSGameInfo {
                         //读取3DS信息
@@ -608,6 +630,7 @@ extension FilesImporter {
                             }
                         }
                     }
+#endif
                     
                     //handle psp pbp game
                     let isPSPPBP = isPSPPBPGame(url: url)

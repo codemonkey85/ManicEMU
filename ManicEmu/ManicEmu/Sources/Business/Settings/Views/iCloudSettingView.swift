@@ -100,12 +100,11 @@ class ICloudSettingView: BaseView {
             ], footer: .texts([.smallText(R.string.localizable.iCloudRepairSyncDesc(), numberOfLines: 0)], pin: false)))
         }
         
-        let listInsetBottom = (UIDevice.isPad && !showClose) ? R.Size.ContentInsetBottom + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceMedium : 0
         return ASListPage(navigation: navigation,
                           sections: sections,
                           backgroundColor: .clear,
-                          listInsets: .insets(bottom: listInsetBottom),
-                          pageInsets: .insets(top: showClose ? R.Size.SheetGrabberTopInset : R.Size.ContentInsetTop))
+                          listInsets: .insets(bottom: R.Size.ContentInsetBottomForSettingPage(showAsDetail: (UIDevice.isPad && !showClose) || UIDevice.isPhoneDuoInnerFullScreen)),
+                          pageInsets: .insets(top: showClose ? R.Size.SheetGrabberTopInset : R.Size.ContentInsetTop(window: hostingWindow)))
     }
     
     private func masterCell(refreshSize: Bool = true) -> ASListPage.Cell {
@@ -256,7 +255,7 @@ class ICloudSettingView: BaseView {
         switch row {
         case .master:
             if value.subActions?.extraValue == nil {
-                topViewController()?.present(PurchaseViewController(featuresType: .iCloud), animated: true)
+                topViewController(in: hostingWindowScene)?.present(PurchaseViewController(featuresType: .iCloud), animated: true)
                 return
             }
             guard let isOn = value.subActions?.extraValue as? Bool else { return }
@@ -306,23 +305,14 @@ class ICloudSettingView: BaseView {
         guard gameTypes.count > 0 else { return }
         
         let cells: [[ASListPage.Cell]] = gameTypes.map { gameType in
-            if R.Style.GamesGroupTitleStyle == .brand {
-                let icon: ASIcon
-                let iconSize: ASListPage.Cell.Style.IconSize
-                if let image = gameType.brandImage {
-                    icon = .image(image)
-                    iconSize = .fixHeight(gameType == .lynx ? 16 : 20)
-                } else {
-                    icon = .symbolImage(R.image.category_iconSymbols())
-                    iconSize = .fixSize(CGSize(R.Size.ButtonExtraExtraSmall))
-                }
-                return [.iconTitleDetailSwitchCell(icon: icon,
-                                                   iconSize: iconSize,
+            switch gameType.display {
+            case .title(let title):
+                return [.iconTitleDetailSwitchCell(title: title,
                                                    state: FilesSyncPolicy.isPlatformROMSyncEnabled(gameType) ? .on : .off,
                                                    enablePressEffect: false)]
-            } else {
-                let title = R.Style.GamesGroupTitleStyle == .fullName ? gameType.localizedName : gameType.localizedShortName
-                return [.iconTitleDetailSwitchCell(title: title,
+            case .icon(let icon, let iconSize):
+                return [.iconTitleDetailSwitchCell(icon: icon,
+                                                   iconSize: iconSize,
                                                    state: FilesSyncPolicy.isPlatformROMSyncEnabled(gameType) ? .on : .off,
                                                    enablePressEffect: false)]
             }

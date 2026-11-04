@@ -53,16 +53,19 @@ class SkinSettingsView: BaseView {
     private var isPortraitSkinPage: Bool {
         segmentView.segment.index == 0
     }
-    private let defaultTraits: ControllerSkin.Traits = ControllerSkin.Traits.defaults(for: UIWindow.applicationWindow ?? UIWindow(frame: .init(origin: .zero, size: R.Size.WindowSize)))
-    private var currentTraits: ControllerSkin.Traits {
-        isPortraitSkinPage ? portraitTraits : landscapeTraits
+    private let defaultTraits = ControllerSkin.Traits.defaults(for: UIWindow.applicationWindow ?? UIWindow(frame: .init(origin: .zero, size: R.Size.ApplicationWindowSize)))
+    
+    private var defaultPortraitTraits: ControllerSkin.Traits {
+        var t = defaultTraits
+        t.orientation = .portrait
+        return t
     }
-    private lazy var portraitTraits: ControllerSkin.Traits = {
-        ControllerSkin.Traits(device: self.defaultTraits.device, displayType: self.defaultTraits.displayType, orientation: .portrait)
-    }()
-    private lazy var landscapeTraits: ControllerSkin.Traits = {
-        ControllerSkin.Traits(device: self.defaultTraits.device, displayType: self.defaultTraits.displayType, orientation: .landscape)
-    }()
+    
+    private var defaultLandscapeTraits: ControllerSkin.Traits {
+        var t = defaultTraits
+        t.orientation = .landscape
+        return t
+    }
     
     private var skinsUpdateToken: NotificationToken? = nil
     
@@ -107,7 +110,7 @@ class SkinSettingsView: BaseView {
     private var skinRenderGeneration = 0
     
     private var collectionViewContentInsetBottom: CGFloat {
-        R.Size.ContentInsetBottom + ((UIDevice.isPad && !showClose) ? R.Size.HomeTabBarSize.height + R.Size.ContentSpaceMedium : 0)
+        R.Size.ContentInsetBottom(window: hostingWindow) + (((UIDevice.isPad || UIDevice.isPhoneDuoInnerFullScreen) && !showClose) ? R.Size.HomeTabBarSize.height + R.Size.ContentSpaceMedium : 0)
     }
     
     private lazy var navigation: ASListPage.Navigation = {
@@ -182,10 +185,12 @@ class SkinSettingsView: BaseView {
         view.didTapTitle = { [weak self] in
             guard let self else { return }
             let allGameTypes = System.allGameTypes.filter({ !$0.externalType })
+            let cells = allGameTypes.map { gameType in
+                gameType.listCell(appending: .radio(.init(isSelected: gameType == self.gameType)))
+            }
             OptionsSheetView.show(icon: .symbolImage(R.image.controller_iconSymbols()),
                                   title: R.string.localizable.changeGameType(),
-                                  options: allGameTypes.map({ $0.localizedShortName }),
-                                  selectedIndex: allGameTypes.firstIndex(of: self.gameType),
+                                  cellOptions: cells,
                                   groupTogether: true,
                                   completion: { index in
                 if let index {
@@ -365,7 +370,7 @@ class SkinSettingsView: BaseView {
                    flexSkin.isFlexSkin {
                     //flex edit
                     let vc = FlexSkinSettingViewController(skin: flexSkin,
-                                                           traits: self.currentTraits,
+                                                           traits: self.currentTraits(for: flexSkin),
                                                            images: [],
                                                            gameId: self.currentGames.count == 1 ? self.currentGames.first!.id : nil,
                                                            gameType: self.gameType)
@@ -376,7 +381,7 @@ class SkinSettingsView: BaseView {
                             self?.collectionView.reloadData()
                         }
                     }
-                    topViewController()?.present(vc, animated: true)
+                    topViewController(in: hostingWindowScene)?.present(vc, animated: true)
                     
                 } else {
                     //delete
@@ -444,7 +449,7 @@ class SkinSettingsView: BaseView {
             if showClose {
                 make.top.equalToSuperview().offset(R.Size.SheetGrabberTopInset)
             } else {
-                make.top.equalToSuperview().offset(R.Size.ContentInsetTop)
+                make.top.equalToSuperview().offset(R.Size.ContentInsetTop(window: hostingWindow))
             }
             make.leading.trailing.equalToSuperview()
             make.height.equalTo(R.Size.NavigationHeight)
@@ -470,7 +475,7 @@ class SkinSettingsView: BaseView {
             make.height.equalTo(R.Size.ButtonLarge)
         }
         
-        if UIDevice.isLandscape {
+        if proHUDLayoutStyle() == .landscape {
             segmentView.segment.index = 1
         }
         
@@ -491,16 +496,26 @@ class SkinSettingsView: BaseView {
     
     private func createLayout() -> UICollectionViewLayout {
         let layout = UICollectionViewCompositionalLayout  { [weak self] sectionIndex, env in
-            guard let self = self else { return nil }
+            guard let self else { return nil }
             
             var column: CGFloat = self.isPortraitSkinPage ? 2.0 : 1.0
-            if UIDevice.isPad, UIDevice.isLandscape {
+            if UIDevice.isPad, self.preferredLayoutStyle == .landscape {
                 column = self.isPortraitSkinPage ? 3.0 : 2.0
             }
             
             let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1/column), heightDimension: .fractionalHeight(1)))
             
-            let screenRation = R.Size.WindowSize.maxDimension/R.Size.WindowSize.minDimension
+            let screenRation: CGFloat
+            if let screen = self.hostingWindow?.screen {
+                if UIDevice.isPhoneDuo {
+                    screenRation = 4/3
+                } else {
+                    screenRation = screen.bounds.size.maxDimension/screen.bounds.size.minDimension
+                }
+            } else {
+                screenRation = R.Size.ApplicationWindowSize.maxDimension/R.Size.ApplicationWindowSize.minDimension
+            }
+             
             let itemWidth = (env.container.contentSize.width - R.Size.ContentSpaceMedium*4 - ((column-1)*R.Size.ContentSpaceMedium))/column
             let itemHeight = self.isPortraitSkinPage ? itemWidth*screenRation : itemWidth/screenRation
             
@@ -583,12 +598,25 @@ class SkinSettingsView: BaseView {
                 if skin.skinType == .playcase {
                     controllerSkin.isPlayCase = true
                     skin.controllerSkin = controllerSkin
-                }
-                if controllerSkin.supports(portraitTraits) {
-                    portraitSkins.append(skin)
-                }
-                if controllerSkin.supports(landscapeTraits) {
-                    landscapeSkins.append(skin)
+                    if controllerSkin.supports(defaultPortraitTraits) {
+                        skin.previewPortraitTraits = defaultPortraitTraits
+                        portraitSkins.append(skin)
+                    }
+                    
+                    if controllerSkin.supports(defaultLandscapeTraits) {
+                        skin.previewLandscapeTraits = defaultLandscapeTraits
+                        landscapeSkins.append(skin)
+                    }
+                } else {
+                    if let traits = controllerSkin.supportedTraits(for: defaultPortraitTraits) {
+                        skin.previewPortraitTraits = traits
+                        portraitSkins.append(skin)
+                    }
+                    
+                    if let traits = controllerSkin.supportedTraits(for: defaultLandscapeTraits) {
+                        skin.previewLandscapeTraits = traits
+                        landscapeSkins.append(skin)
+                    }
                 }
             }
         }
@@ -677,8 +705,8 @@ class SkinSettingsView: BaseView {
         var unsupportSkinNames: String = ""
         for skin in skins {
             if let controllerSkin = ControllerSkin(fileURL: skin.fileURL) {
-                if !controllerSkin.supports(landscapeTraits) &&
-                    !controllerSkin.supports(portraitTraits) {
+                if controllerSkin.supportedTraits(for: defaultPortraitTraits) == nil &&
+                    controllerSkin.supportedTraits(for: defaultLandscapeTraits) == nil {
                     //获取不支持当前设备的皮肤
                     unsupportSkins.append(skin)
                     unsupportSkinNames.append(controllerSkin.name + "\n")
@@ -744,6 +772,14 @@ class SkinSettingsView: BaseView {
         }
         return false
     }
+    
+    private func currentTraits(for skin: Skin) -> ControllerSkin.Traits {
+        if isPortraitSkinPage {
+            return skin.previewPortraitTraits ?? defaultPortraitTraits
+        } else {
+            return skin.previewLandscapeTraits ?? defaultLandscapeTraits
+        }
+    }
 }
 
 extension SkinSettingsView: UICollectionViewDataSource {
@@ -757,7 +793,7 @@ extension SkinSettingsView: UICollectionViewDataSource {
         } else {
             let cell = collectionView.dequeueReusableCell(withClass: SkinCollectionViewCell.self, for: indexPath)
             let skin = currentSkins[indexPath.row]
-            let traits = currentTraits
+            let traits = currentTraits(for: skin)
             var isUsing: Bool = false
             if let currentUsingIndex, currentUsingIndex == indexPath.row {
                 isUsing = true
@@ -769,10 +805,12 @@ extension SkinSettingsView: UICollectionViewDataSource {
                          isUsing: isUsing,
                          isEditable: skin.isEditable,
                          renderGeneration: skinRenderGeneration)
-            cell.onPreview = {
-                if let controllerSkin = skin.controllerSkin {
-                    topViewController()?.present(SkinPreviewViewController(skin: controllerSkin,
-                                                                           traits: traits),
+            cell.onPreview = { [weak self] in
+                guard let self else { return }
+                if let controllerSkin = skin.controllerSkin, let w = self.hostingWindow {
+                    topViewController(in: self.hostingWindowScene)?.present(SkinPreviewViewController(skin: controllerSkin,
+                                                                                                      traits: traits,
+                                                                                                      window: w),
                                                  animated: true)
                 }
             }
@@ -856,8 +894,9 @@ extension SkinSettingsView: UICollectionViewDelegate {
                 UIView.makeAlert(title: R.string.localizable.skinAddTitle(), detail: R.string.localizable.newSkinDesc(), cancelTitle: R.string.localizable.visitSite("DELTASTYLES"), confirmTitle: R.string.localizable.openFile(), cancelAction: { [weak self] in
                     guard let self else { return }
                     ASWebView.show(url: R.URLs.DeltaStyles(gameType: self.gameType))
-                }, confirmAction: {
-                    FilesImporter.shared.presentImportController(supportedTypes: UTType.skinTypes)
+                }, confirmAction: { [weak self] in
+                    guard let self else { return }
+                    FilesImporter.shared.presentImportController(supportedTypes: UTType.skinTypes, in: self.hostingWindowScene)
                 })
             } else {
                 if let currentUsingIndex, currentUsingIndex == indexPath.row {

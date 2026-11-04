@@ -1193,3 +1193,26 @@
 "ICloudROMSizeLimitUnlimited" = "不限制";
 "ICloudROMSizeLimitDesc" = "超过此大小的 ROM 只会保留在本机，避免单个大型光盘镜像占满 iCloud 云盘。游戏存档、即时存档、皮肤和设置不受影响。";
 "ICloudROMTransferLimitDesc" = "这两项限制仅作用于 ROM 文件。游戏存档、即时存档、皮肤和设置会在任意网络、任意大小下继续同步。打开游戏时始终会下载对应 ROM，即使限制本会阻止同步。";
+
+"TabletopModeDetected" = "折叠并将屏幕转为竖屏，即可进入 Tabletop 模式。";
+
+
+"FetchGamesFromMeloCafe" = "从 MeloCafe 导入游戏";
+
+"ListenWithBitBop" = "用 BitBop 聆听";
+"BitBopSendFailed" = "这次没能交给 BitBop。稍等片刻，再试一次。";
+"BitBopTracksUnavailable" = "BitBop 没有这款 ROM 的曲目。";
+"BitBopListenTitle" = "把配乐单独留下";
+"BitBopAlbumReady" = "「%@」已经在 BitBop 里";
+"BitBopAlbumTrackPreview" = "可以先从 %@ 听起。";
+"BitBopAlbumQuiet" = "「%@」已经在 BitBop 里，只是现在听不到配乐。";
+"BitBopTrackCount" = "%d 首曲目";
+"BitBopParseRom" = "游戏里有些旋律，本来就不必跟着关卡一起结束。交给 BitBop，它们会成为一张随时能听的专辑。";
+"BitBopScanRom" = "这张卡带里，也许还留着没被单独听过的配乐。BitBop 会把它找出来，做成一张专辑。";
+"MoreFromManic" = "更多来自 Manic";
+"BitBopPromoTitle" = "BitBop：你的游戏，你的音乐";
+"BitBopPromoDetail" = "导入你喜爱的经典游戏，聆听赋予它们生命的配乐。";
+"BitBopTryNow" = "立即体验";
+
+"Game3DSEncryptedTips" = "请导入正确的 aes_keys.txt 以读取加密 ROM。";
+"AesKeysTxtDesc" = "运行加密 3DS ROM 时需要此文件。";

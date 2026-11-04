@@ -45,10 +45,6 @@ class ImportNavigationView: BaseView {
             make.centerY.equalToSuperview()
         }
         
-        if UIDevice.isPad {
-            addServiceButton.isHidden = true
-        }
-        
         toolsView.snp.makeConstraints { make in
             make.trailing.equalToSuperview().offset(-R.Size.ContentSpaceLarge)
             make.centerY.equalToSuperview()
@@ -70,6 +66,11 @@ class ImportNavigationView: BaseView {
         fatalError("init(coder:) has not been implemented")
     }
     
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        addServiceButton.isHidden = UIDevice.isPad || UIDevice.isPhoneDuoInnerFullScreen
+    }
+    
     private func updateToolsView() {
         toolsView.icons = getTools()
     }
@@ -80,5 +81,13 @@ class ImportNavigationView: BaseView {
             .symbolImage(R.image.faq_iconSymbols()),
             .symbolImage(R.image.ellipsis_iconSymbols())
         ]
+    }
+}
+
+extension ImportNavigationView: ViewTransition {
+    func viewAlongsideTransition() {
+        if UIDevice.isPad {
+            addServiceButton.isHidden = isWindowHasEnoughSpaceforIpadMultiColumnLayout
+        }
     }
 }

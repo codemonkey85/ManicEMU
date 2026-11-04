@@ -8,10 +8,6 @@
 
 class ImportMottoCollectionViewCell: UICollectionViewCell {
     
-    private var cellHeight: CGFloat {
-        UIDevice.isLandscape ? 100 : 220
-    }
-    
     private let imageView = ASIconView(.image(R.image.import_ip()!))
     private let labelView = {
         var text = ASText.mediumText(R.string.localizable.importTopHintTitle(),
@@ -19,14 +15,6 @@ class ImportMottoCollectionViewCell: UICollectionViewCell {
                                      numberOfLines: 0)
         text.attributes?.alignment = .center
         return ASLabelView(text: text)
-        
-//        let label = UILabel()
-//        label.text = R.string.localizable.importTopHintTitle()
-//        label.font = R.Font.Body2()
-//        label.textColor = R.Color.LabelSecondary
-//        label.numberOfLines = 0
-//        label.textAlignment = .center
-//        return label
     }()
     private let backgroundGradientView = GradientView()
     
@@ -40,11 +28,6 @@ class ImportMottoCollectionViewCell: UICollectionViewCell {
         keepCellHeightView.layerCornerRadius = R.Size.CornerRadiusMedium
         
         addSubviews([keepCellHeightView, backgroundGradientView, imageView, labelView])
-        
-        keepCellHeightView.snp.makeConstraints { make in
-            make.edges.equalToSuperview()
-            make.height.equalTo(cellHeight).priority(.high)
-        }
         
         let bg = R.Color.BackgroundPrimary
         let bgDark = R.Color.BackgroundPrimary.forceStyle(.dark)
@@ -61,11 +44,19 @@ class ImportMottoCollectionViewCell: UICollectionViewCell {
             make.leading.trailing.bottom.equalToSuperview()
             make.height.equalTo(R.Size.ItemHeightSmall)
         }
-        updateViews()
     }
     
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+    
+    private var hasInit = false
+    
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard !hasInit else { return }
+        updateViews(isLandscape: preferredLayoutStyle == .landscape)
+        hasInit = true
     }
     
     override func layoutSubviews() {
@@ -76,7 +67,7 @@ class ImportMottoCollectionViewCell: UICollectionViewCell {
                                                                   height: backgroundGradientView.height*2))).cgPath
         backgroundGradientView.layer.mask = ovalLayer
         
-        if UIDevice.isPhone, UIDevice.isLandscape {
+        if UIDevice.isPhone, preferredLayoutStyle == .landscape {
             keepCellHeightView.backgroundColor = R.Color.BackgroundSecondary
             backgroundGradientView.isHidden = true
         } else {
@@ -85,8 +76,8 @@ class ImportMottoCollectionViewCell: UICollectionViewCell {
         }
     }
     
-    func updateViews() {
-        if UIDevice.isLandscape {
+    func updateViews(isLandscape: Bool) {
+        if isLandscape {
             imageView.snp.remakeConstraints { make in
                 make.trailing.equalToSuperview().offset(R.Size.ContentSpaceSmall)
                 make.bottom.equalToSuperview().offset(R.Size.ContentSpaceHuge)
@@ -98,8 +89,9 @@ class ImportMottoCollectionViewCell: UICollectionViewCell {
                 make.centerY.equalToSuperview()
             }
             
-            keepCellHeightView.snp.updateConstraints { make in
-                make.height.equalTo(cellHeight).priority(.high)
+            keepCellHeightView.snp.makeConstraints { make in
+                make.edges.equalToSuperview()
+                make.height.equalTo(100).priority(.high)
             }
         } else {
             imageView.snp.remakeConstraints { make in
@@ -114,8 +106,9 @@ class ImportMottoCollectionViewCell: UICollectionViewCell {
                 make.bottom.greaterThanOrEqualToSuperview().inset(R.Size.ContentSpaceSmall)
             }
             
-            keepCellHeightView.snp.updateConstraints { make in
-                make.height.equalTo(cellHeight).priority(.high)
+            keepCellHeightView.snp.remakeConstraints { make in
+                make.edges.equalToSuperview()
+                make.height.equalTo(220).priority(.high)
             }
         }
     }

@@ -41,11 +41,31 @@ class ImportViewController: BaseViewController {
         self.setupViews()
     }
     
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if (UIDevice.isPad || UIDevice.isPhoneDuoInnerFullScreen), hostingWindow != nil {
+            updateViewsForLargeScreen()
+        } else if UIDevice.isPhoneDuo {
+            addImportServiceView.removeFromSuperview()
+            cornerMaskViewForiPad.removeFromSuperview()
+            
+            importServiceListView.snp.remakeConstraints { make in
+                make.top.bottom.equalToSuperview()
+                if UIDevice.isPhoneDuoCompactWidth {
+                    make.leading.trailing.equalTo(view.safeAreaLayoutGuide)
+                } else {
+                    make.leading.trailing.equalToSuperview()
+                }
+            }
+        }
+    }
+    
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
-        if UIDevice.isPhone {
-            coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                self?.hideSideMenu()
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            if UIDevice.isPhone || (UIDevice.isPad && self.view.isWindowHasEnoughSpaceforIpadMultiColumnLayout) {
+                self.hideSideMenu()
             }
         }
     }
@@ -61,26 +81,50 @@ class ImportViewController: BaseViewController {
             view.backgroundColor = UIColor(.dm, light: .white, dark: .black)
             importServiceListView.backgroundColor = R.Color.BackgroundPrimary
             view.addSubview(importServiceListView)
-            importServiceListView.snp.makeConstraints { make in
+        }
+    }
+    
+    private func updateViewsForLargeScreen() {
+        guard UIDevice.isPad || UIDevice.isPhoneDuoInnerFullScreen else { return }
+        guard let hostingWindow else { return }
+        if view.isWindowHasEnoughSpaceforIpadMultiColumnLayout || UIDevice.isPhoneDuoInnerFullScreen {
+            let sideMenuWidth = R.Size.SideMenuWidth(window: hostingWindow)*(UIDevice.isPhoneDuoInnerFullScreen ? 1.0 : 1.2)
+            importServiceListView.snp.remakeConstraints { make in
                 make.top.bottom.trailing.equalToSuperview()
-                make.width.equalToSuperview().offset(-R.Size.SideMenuWidth*1.2)
+                if sideMenuWidth <= hostingWindow.width/2 {
+                    make.width.equalToSuperview().offset(-sideMenuWidth)
+                } else {
+                    make.width.equalToSuperview().offset(-hostingWindow.width/2)
+                }
             }
             
+            addImportServiceView.removeFromSuperview()
             view.addSubview(addImportServiceView)
-            addImportServiceView.snp.makeConstraints { make in
+            
+            addImportServiceView.snp.remakeConstraints { make in
                 make.leading.top.bottom.equalToSuperview()
                 make.trailing.equalTo(importServiceListView.snp.leading)
             }
             
-            view.addSubview(cornerMaskViewForiPad)
-            cornerMaskViewForiPad.snp.makeConstraints { make in
-                make.edges.equalTo(importServiceListView)
+            if UIDevice.isPad {
+                cornerMaskViewForiPad.removeFromSuperview()
+                view.addSubview(cornerMaskViewForiPad)
+                cornerMaskViewForiPad.snp.remakeConstraints { make in
+                    make.edges.equalTo(importServiceListView)
+                }
             }
+        } else {
+            importServiceListView.snp.remakeConstraints { make in
+                make.top.bottom.equalToSuperview()
+                make.leading.trailing.equalTo(view.safeAreaLayoutGuide)
+            }
+            addImportServiceView.removeFromSuperview()
+            cornerMaskViewForiPad.removeFromSuperview()
         }
     }
     
     override func handleScreenPanGesture(edges: UIRectEdge, gesture: UIScreenEdgePanGestureRecognizer) {
-        if UIDevice.isPhone || (UIDevice.isPad && !UIDevice.isLandscape) {
+        if (UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen) || (UIDevice.isPad && view.preferredLayoutStyle == .portrait && !view.isWindowHasEnoughSpaceforIpadMultiColumnLayout) {
             if edges == .left {
                 showSideMenu()
             }
@@ -101,9 +145,9 @@ class ImportViewController: BaseViewController {
         menu.presentDuration = R.Numbers.LongAnimationDuration
         menu.dismissDuration = R.Numbers.LongAnimationDuration
         menu.leftSide = !Locale.isRTLLanguage
-        menu.menuWidth = R.Size.SideMenuWidth
+        menu.menuWidth = R.Size.SideMenuWidth(window: hostingWindow)
         menu.presentationStyle = SideMenuShowStyle()
-        topViewController()?.present(menu, animated: true)
+        topViewController(in: hostingWindowScene)?.present(menu, animated: true)
         sideMenu = menu
     }
     

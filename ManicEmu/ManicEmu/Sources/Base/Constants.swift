@@ -9,6 +9,7 @@
 
 import UIKit
 import RealmSwift
+import ProHUD
 
 extension _R {
     var Size: _Size.Type { _Size.self }
@@ -29,20 +30,20 @@ extension _R {
 extension _R {
     struct _Size {
         //系统常用尺寸
-        static var WindowSize: CGSize { UIWindow.applicationWindow?.bounds.size ?? .zero }
-        static var WindowWidth: CGFloat { WindowSize.width }
-        static var WindowHeight: CGFloat { WindowSize.height }
-        static var SafeArea: UIEdgeInsets { UIWindow.applicationWindow?.safeAreaInsets ?? .zero}
-        static var TopWindowSafeArea: UIEdgeInsets { UIWindow.topWindow?.safeAreaInsets ?? .zero}
-        static var PresentationTop: CGFloat { UIDevice.isPhone ? (UIDevice.hasNotch ? 69 : 40) : 0 }
+        static var ApplicationWindowSize: CGSize { UIWindow.applicationWindow?.bounds.size ?? .zero }
+        static var PresentationTop: CGFloat { UIDevice.isPhone ? ((UIDevice.hasNotch || UIDevice.hasDynamicIsland) ? 69 : 40) : 0 }
         
         ///符号图标size 18
         static let SymbolSize = 18.0
         
         ///HomeTabBarSize 300x60
         static let HomeTabBarSize = CGSize(width: 300, height: ItemHeightLarge)
-        /// 侧边视图宽度
-        static let SideMenuWidth = UIDevice.isPhone ? WindowSize.minDimension * 0.874 : 300
+        static let HomeTabBarSizeVertical = CGSize(width: ItemHeightLarge, height: 240)
+        
+        static func SideMenuWidth(window: UIWindow?) -> CGFloat {
+            let windowSize = (window ?? UIWindow.applicationWindow)?.size ?? R.Size.ApplicationWindowSize
+            return (UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen) ? windowSize.minDimension * 0.874 : 300
+        }
         /// 游戏封面宽高比 默认1:1
         static func GameCoverRatio(gameType: GameType, ignoreForceSquare: Bool = false) -> CGFloat {
             if R.Style.GameCoverForceSquare && !ignoreForceSquare {
@@ -86,6 +87,7 @@ extension _R {
                 case .c64: return 0.7146
                 case .amiga: return 0.7052
                 case .flash: return 1.375
+                case .wiiu: return 0.714
                 default: return 1.0
                 }
             case .style2:
@@ -102,15 +104,38 @@ extension _R {
         static let GameNameMaxCount = 255
         
         ///CollectionView的top缩进
-        static var ContentInsetTop: CGFloat {
-            let safeArea = R.Size.SafeArea
-            return safeArea.top > 0 ? safeArea.top : R.Size.ContentSpaceLarge
+        static func ContentInsetTop(window: UIWindow?) -> CGFloat {
+            if #available(iOS 27.1, *), DuoTabletopKit.isTabletopMode {
+                return R.Size.ContentSpaceMedium
+            }
+            if UIDevice.isPhoneDuoInnerFullScreen {
+                 return R.Size.ContentSpaceLarge
+            }
+            let safeAreaTop = (window ?? UIWindow.applicationWindow)?.safeAreaInsets.top ?? 0
+            if UIDevice.isPhoneDuo {
+                if UIDevice.isPhoneDuoOuter && (UIDevice.currentOrientation == .portrait || UIDevice.currentOrientation == .landscapeRight) {
+                    return 0
+                } else if UIDevice.isPhoneDuoSplitView {
+                    return 0
+                }
+            }
+            return safeAreaTop > 0 ? safeAreaTop : R.Size.ContentSpaceLarge
         }
         
         ///CollectionView的bottom缩进
-        static var ContentInsetBottom: CGFloat {
-            let safeArea = R.Size.SafeArea
-            return safeArea.bottom > 0 ? safeArea.bottom : R.Size.ContentSpaceLarge
+        static func ContentInsetBottom(window: UIWindow?) -> CGFloat {
+            if #available(iOS 27.1, *), DuoTabletopKit.isTabletopMode {
+                return R.Size.ContentSpaceMedium
+            }
+            let safeAreaBottom = (window ?? UIWindow.applicationWindow)?.safeAreaInsets.bottom ?? 0
+            return safeAreaBottom > 0 ? safeAreaBottom : R.Size.ContentSpaceLarge
+        }
+        
+        static func ContentInsetBottomForSettingPage(showAsDetail: Bool) -> CGFloat {
+            if showAsDetail {
+                return R.Size.HomeTabBarSize.height + R.Size.ContentSpaceMedium
+            }
+            return 0
         }
         
         ///苹果图标默认尺寸
@@ -236,22 +261,27 @@ extension _R {
         
         //MARK: - Sheet
         static var SheetWindowMaxSize: CGSize {
-            if UIDevice.isPhone {
-                if UIDevice.isLandscape {
-                    return CGSize(width: WindowHeight, height: WindowHeight - SafeArea.vertical)
+            let window = proHUDWindow()
+            let windowSize = window?.size ?? R.Size.ApplicationWindowSize
+            if UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen {
+                if windowSize.IsRelativelyWideRectangle {
+                    return CGSize(width: UIDevice.isPhoneDuo ? 375 : windowSize.height, height: windowSize.height - (window?.safeAreaInsets.vertical ?? 0))
                 } else {
-                    return CGSize(width: WindowWidth, height: WindowHeight - PresentationTop)
+                    return CGSize(width: windowSize.width, height: windowSize.height - PresentationTop)
                 }
-            } else if UIDevice.isPad {
-                if UIDevice.isLandscape {
-                    let height = WindowHeight * 0.9
-                    return CGSize(width: height*9/16, height: height)
+            } else if UIDevice.isPad || UIDevice.isPhoneDuoInnerFullScreen {
+                if windowSize.IsRelativelyWideRectangle {
+                    let height = windowSize.height * 0.9
+                    let width = min(max(height*9/16, 375), windowSize.width * 0.9)
+                    return CGSize(width: width, height: height)
                 } else {
-                    let width = WindowWidth*(UIDevice.isPadMini ? 0.65 : 0.5)
-                    return CGSize(width: width, height: width*16/9)
+                    let scale = UIDevice.isPhoneDuoInnerFullScreen ? 1.2 : 1.0
+                    let width = max(windowSize.width*(UIDevice.isPadMini ? 0.65 : 0.5), 375)
+                    let height = min(width*16/9, windowSize.height*0.9)
+                    return CGSize(width: width*scale, height: height*scale)
                 }
             }
-            return R.Size.WindowSize
+            return R.Size.ApplicationWindowSize
         }
         
         static var SheetWindowMinSize: CGSize {
@@ -260,8 +290,10 @@ extension _R {
         }
         
         static var SheetFullScreenForIpadLandscape: CGSize {
-            let width = WindowWidth*0.8
-            return CGSize(width: width, height: width*9/16)
+            let scale = UIDevice.isPhoneDuoInnerFullScreen ? 1.1 : 1.0
+            let windowSize = proHUDWindow()?.size ?? R.Size.ApplicationWindowSize
+            let width = windowSize.width*(UIDevice.isLandscape ? 0.8 : 0.9)
+            return CGSize(width: width*scale, height: width*9/16*scale)
         }
         
         ///12.0
@@ -295,7 +327,9 @@ extension _R {
         static let ItemHeightMicro = 30.0
         
         //MARK: Others
-        static var PageBackgroundMaskHeight: CGFloat { ContentInsetTop + ItemHeightMedium }
+        static func PageBackgroundMaskHeight(window: UIWindow?) -> CGFloat {
+            ContentInsetTop(window: window) + ItemHeightMedium
+        }
         
         static let GameInfoGameOptionsTopInsets = 380.0
         
@@ -303,11 +337,20 @@ extension _R {
         
         static var PreferredContentSize: CGSize {
             var sheetSize = SheetWindowMaxSize
-            if UIDevice.isLandscape {
-                sheetSize.height = WindowHeight * 0.79
+            let window = proHUDWindow()
+            let windowSize = window?.size ?? R.Size.ApplicationWindowSize
+            if windowSize.IsRelativelyWideRectangle {
+                sheetSize.height = windowSize.height * 0.79
             }
             return sheetSize
         }
+        
+        ///iPhone Duo outer screen camera distance from the edge
+        static let iPhoneDuoOuterCameraEdge = 29.33
+        ///iPhone Duo outer screen camera size
+        static let iPhoneDuoOuterCameraSize = CGSize(37)
+        ///iPhone Duo Safearea
+        static let iPhoneDuoSafeAreaSize = 84.0
     }
     
     struct _Color {
@@ -428,6 +471,8 @@ extension _R {
         static let CoverEmpty = UIColor(.dm,
                                         light: UIColor(hexString: "#FAFAFA")!,
                                         dark: UIColor(hexString: "#1B1B20")!)
+        
+        static let BitBop = UIColor(hexString: "#7700FF")!
     }
     
     struct _Path {
@@ -538,7 +583,7 @@ extension _R {
         static let EKA2L1DriveENGage = EKA2L1DriveE.appendingPathComponent("n-gage")
         static let Dolphin = Document.appendingPathComponent(EmulationCore.Dolphin.name)
         static let DolphinGameSettings = Dolphin.appendingPathComponent("User/GameSettings")
-        static let NimbusPath = Resource.appendingPathComponent("Nimbus210")
+        static let NimbusPath = Resource.appendingPathComponent("Nimbus220")
         static let Nimbus3DSPath = NimbusPath.appendingPathComponent("3ds")
         static let NimbusCiaPath = NimbusPath.appendingPathComponent("cias/nimbus.cia")
         static let GamecubeUser = Dolphin.appendingPathComponent("/User/GC")
@@ -627,6 +672,7 @@ extension _R {
         static let XeniOSScheme = "xenios"
         static let DukeXScheme = "dukex"
         static let ARMSX2Scheme = "armsx2"
+        static let MeloCafeScheme = "melocafe"
         static let J2MEScreenSizes = ["96x65", "96x96", "104x80", "128x128", "132x176", "128x160", "176x208", "176x220", "208x208", "240x320", "320x240", "240x400", "352x416", "360x640", "640x360", "480x800", "800x480"]
         static let DOSKeyboardSkinID = "public.aoshuang.game.dos.standard.keyboard"
         static let AzaharArticBaseGameID = "AzaharArticBase"
@@ -1060,7 +1106,7 @@ extension _R {
         }
         static var PlatformOrder: [String]? = nil
         static var DefaultOrientation: UIInterfaceOrientationMask {
-            UIDevice.isPad ? .all : .allButUpsideDown
+            (UIDevice.isPad || UIDevice.isPhoneDuoInner) ? .all : .allButUpsideDown
         }
     }
     
@@ -1172,6 +1218,11 @@ extension _R {
         static let GameMetadataChange = NSNotification.Name(rawValue: "GameMetadataChange")
         //show filter view for landscape mode
         static let ShowFilterForLandscapeMode = NSNotification.Name(rawValue: "ShowFilterForLandscapeMode")
+        ///iPhone Duo Hinge Change
+        /// Posted after a settled status change, once the window is already on the matching display.
+        /// `userInfo` contains `fromStatusKey` and `toStatusKey` (`NSNumber` raw values).
+        /// A fast closed → fully open drops the intermediate partially-open notice.
+        static let DuoHingeChange = NSNotification.Name(rawValue: "DuoHingeChange")
     }
     
     struct _URLs {
@@ -1181,6 +1232,7 @@ extension _R {
         static let ManicEMU = "https://manicemu.site/"
 #endif
         static let ManicHome = URL(string: ManicEMU)!
+        static let CoverTranslate = URL(string: "https://cover.manicemu.site/v1/cover-translate")!
         static let AppReview = URL(string: "itms-apps://itunes.apple.com/app/id6743335790?action=write-review")!
         static let AppStoreUrl = URL(string: "https://apps.apple.com/app/id6743335790")!
         static let TermsOfUse = URL(string: ManicEMU + "terms-of-use")!
@@ -1285,6 +1337,10 @@ extension _R {
             components.queryItems = [URLQueryItem(name: "game", value: gameId)]
             return components.url!
         }
+        /// `melocafe://gameInfo?scheme=manicemu` — MeloCafe opens `manicemu://melocafe?games=`.
+        static let FetchMeloCafeGames = URL(string: "\(R.Strings.MeloCafeScheme)://gameInfo?scheme=\(R.Strings.ManicScheme)")!
+        /// `melocafe://game?id=` matches `GamesManager.handleDeepLink` (`UInt64` title id).
+        static func MeloCafeGameLaunch(gameId: String) -> URL { URL(string: "\(R.Strings.MeloCafeScheme)://game?id=\(gameId)")! }
 #if SIDE_LOAD
         static let EnableJITUrl = URL(string: "stikjit://enable-jit?bundle-id=com.aoshuang.manicemu&script-name=universal.js")!
 #endif
@@ -1303,6 +1359,7 @@ extension _R {
         static let SymbianFlexSkinUrl = URL(fileURLWithPath: R.Path.Resource.appendingPathComponent("Symbian_Flex.manicskin"))
         static let SymbianEdgeSkinUrl = URL(fileURLWithPath: R.Path.Resource.appendingPathComponent("Symbian_Edge.manicskin"))
         static let SymbianEdgeFlexSkinUrl = URL(fileURLWithPath: R.Path.Resource.appendingPathComponent("Symbian_Edge_Flex.manicskin"))
+        static let BitBopStoreUrl = URL(string: "https://apps.apple.com/app/id6828015363")!
         
     }
     
@@ -1364,7 +1421,8 @@ extension _R {
         ]
         
         static let ThreeDSBios = [
-            BIOSItem(fileName: "nand.zip", imported: false, desc: "The internal storage of 3DS ", required: false)
+            BIOSItem(fileName: "nand.zip", imported: false, desc: "The internal storage of 3DS ", required: false),
+            BIOSItem(fileName: "aes_keys.txt", imported: false, desc: R.string.localizable.aesKeysTxtDesc(), required: false)
         ]
         
         static let WiiBios = [

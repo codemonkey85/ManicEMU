@@ -238,6 +238,8 @@ extension GameType {
             self = .ws
         } else if shortName.uppercased() == "FLASH" {
             self = .flash
+        } else if shortName.uppercased() == "WiiU".uppercased() {
+            self = .wiiu
         } else {
             return nil
         }
@@ -297,6 +299,7 @@ extension GameType {
         case .wsc: return "WonderSwan Color"
         case .ws: return "WonderSwan"
         case .flash: return "Adobe Flash"
+        case .wiiu: return "Nintendo WiiU"
         default: return ""
         }
     }
@@ -355,6 +358,7 @@ extension GameType {
         case .wsc: return  NSLocalizedString("WSC", comment: "")
         case .ws: return  NSLocalizedString("WS", comment: "")
         case .flash: return  NSLocalizedString("Flash", comment: "")
+        case .wiiu: return  NSLocalizedString("WiiU", comment: "")
         case .unknown: return R.string.localizable.unknownPlatform()
         default: return ""
         }
@@ -414,6 +418,7 @@ extension GameType {
         case .wsc: return 2000
         case .ws: return 1999
         case .flash: return 1996
+        case .wiiu: return 2012
         default: return 0
         }
     }
@@ -651,7 +656,7 @@ extension GameType {
     
     var manufacturer: Manufacturer {
         switch self {
-        case ._3ds, .ds, .gb, .gba, .gbc, .nes, .fds, .snes, .vb, .pm, .n64, .ns, .ngc, .wii:
+        case ._3ds, .ds, .gb, .gba, .gbc, .nes, .fds, .snes, .vb, .pm, .n64, .ns, .ngc, .wii, .wiiu:
             return .nintendo
         case .ps1, .ps2, .psp:
             return .sony
@@ -828,6 +833,8 @@ extension GameType {
                 image = R.image.flash_group_brand()
             } else if self == .ps2 {
                 image = R.image.ps2_group_brand()
+            } else if self == .wiiu{
+                image = R.image.wiiu_group_brand()
             }
             Self.brandImageCaches[key] = image
             return image
@@ -838,7 +845,8 @@ extension GameType {
         if self == .ns ||
             self == .xbox360 ||
             self == .xbox ||
-            self == .ps2 {
+            self == .ps2 ||
+            self == .wiiu {
             return true
         }
         return false
@@ -904,6 +912,57 @@ extension GameType {
             return R.BIOS.WiiBios
         }
         return []
+    }
+    
+    var supportBitBop: Bool {
+        if self == .ds ||
+            self == .md ||
+            self == .n64 ||
+            self == .nes ||
+            self == .snes ||
+            self == .gb ||
+            self == .gbc ||
+            self == .gba ||
+            self == .vb {
+            return true
+        }
+        return false
+    }
+    
+    enum Display {
+        case title(String)
+        case icon(ASIcon, ASListPage.Cell.Style.IconSize)
+    }
+    
+    var display: Display {
+        switch R.Style.GamesGroupTitleStyle {
+        case .abbr:
+            return .title(localizedShortName)
+        case .fullName:
+            return .title(localizedName)
+        case .brand:
+            if let brandImage {
+                return .icon(.image(brandImage), .fixHeight(self == .lynx ? 16 : 20))
+            }
+            return .icon(.symbolImage(R.image.category_iconSymbols()), .fixSize(CGSize(R.Size.ButtonExtraExtraSmall)))
+        }
+    }
+    
+    /// Title or brand icon for a game-type row, based on `R.Style.GamesGroupTitleStyle`.
+    var listContentStyles: [ASListPage.Cell.Style] {
+        switch display {
+        case .title(let title):
+            return [.title(.largeText(title))]
+        case .icon(let icon, let iconSize):
+            return [.icon(icon, iconSize: iconSize)]
+        }
+    }
+    
+    /// Game-type row plus a trailing control. Radio and chevron stay the caller's choice.
+    func listCell(appending trailing: ASListPage.Cell.Style) -> ASListPage.Cell {
+        var styles = listContentStyles
+        styles.append(trailing)
+        return .normal(styles)
     }
 }
 

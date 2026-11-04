@@ -74,10 +74,12 @@ class ControllerMappingView: BaseView {
                 guard let self = self else { return }
                 //change gameTypes
                 let allGameTypes = System.allGameTypes.filter({ !$0.externalType })
+                let cells = allGameTypes.map { gameType in
+                    gameType.listCell(appending: .radio(.init(isSelected: gameType == self.gameType)))
+                }
                 OptionsSheetView.show(icon: .symbolImage(R.image.controller_iconSymbols()),
                                       title: R.string.localizable.changeGameType(),
-                                      options: allGameTypes.map({ $0.localizedShortName }),
-                                      selectedIndex: allGameTypes.firstIndex(of: self.gameType),
+                                      cellOptions: cells,
                                       groupTogether: true,
                                       completion: { index in
                     if let index {
@@ -154,7 +156,7 @@ class ControllerMappingView: BaseView {
     
     init(games: [Game], controller: GameController) {
         self.games = games
-        self.gameType = games.first?.gameType ?? System.allGameTypes.first!
+        self.gameType = games.first?.gameType ?? System.allGameTypes.filter({ !$0.externalType }).first!
         self.gameController = controller
         super.init(frame: .zero)
         setupInit()
@@ -205,7 +207,7 @@ class ControllerMappingView: BaseView {
         
         addSubview(navigationView)
         navigationView.snp.makeConstraints { make in
-            make.top.equalToSuperview().offset(R.Size.SafeArea.top)
+            make.top.equalTo(safeAreaLayoutGuide)
             make.leading.trailing.equalTo(safeAreaLayoutGuide).inset(R.Size.ContentSpaceHuge)
             make.height.equalTo(R.Size.NavigationHeight)
         }
@@ -220,7 +222,8 @@ class ControllerMappingView: BaseView {
     
     private func updateDatas() {
         if let controlerSkin = ControllerSkin.standardControllerSkin(for: gameType),
-            let frames = controlerSkin.getFrames() {
+           let hostingWindow,
+            let frames = controlerSkin.getFrames(window: hostingWindow) {
             controllerView.controllerSkin = controlerSkin
             controllerView.snp.remakeConstraints { make in
                 make.center.equalToSuperview()
@@ -261,6 +264,14 @@ class ControllerMappingView: BaseView {
                 make.height.equalTo(R.Size.NavigationHeight)
                 make.width.equalTo(frames.mainGameViewFrame.width - R.Size.ContentSpaceMedium*2)
                 make.centerX.equalToSuperview()
+            }
+            
+            if UIDevice.isPhoneDuoOuter {
+                navigationView.snp.remakeConstraints { make in
+                    make.top.equalTo(safeAreaLayoutGuide)
+                    make.leading.trailing.equalTo(tipsView)
+                    make.height.equalTo(R.Size.NavigationHeight)
+                }
             }
         }
     }
@@ -432,7 +443,7 @@ class ControllerMappingView: BaseView {
     
     private func setupMappingBubble() {
         inputPopupView.subviews.forEach { $0.removeFromSuperview() }
-        let traits = ControllerSkin.Traits.defaults(for: UIWindow.applicationWindow ?? UIWindow(frame: .init(origin: .zero, size: R.Size.WindowSize)))
+        let traits = ControllerSkin.Traits.defaults(for: UIWindow.applicationWindow ?? UIWindow(frame: .init(origin: .zero, size: R.Size.ApplicationWindowSize)))
         if let items = controllerView.controllerSkin?.items(for: traits) {
             for item in items {
                 let scaledFrame = item.frame.applying(.init(scaleX: inputPopupView.width, y: inputPopupView.height))

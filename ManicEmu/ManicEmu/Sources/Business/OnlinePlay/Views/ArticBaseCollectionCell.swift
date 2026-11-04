@@ -80,6 +80,11 @@ class ArticBaseCollectionCell: UICollectionViewCell {
                 UIView.makeToast(message: R.string.localizable.badIpAddress())
             }
         }
+        textField.isFocusable = true
+        textField.onFocusConfirm = { [weak self] in
+            self?.ipAddressTitleTextField.becomeFirstResponder()
+            return true
+        }
         return textField
     }()
     
@@ -161,7 +166,7 @@ class ArticBaseCollectionCell: UICollectionViewCell {
                             game.importDate = Date()
                             game.defaultCore = 1
                             try? realm.write { realm.add(game) }
-                            game.handleTapAction(forceQuick: true)
+                            game.handleTapAction(forceQuick: true, in: self.hostingWindowScene)
                         }
                     })
                 })

@@ -120,9 +120,6 @@ class ASListPageView: BaseView {
             updateIndexView()
         }
     }
-    var contentsBottomInset: CGFloat {
-        listInsets.bottom + pageInsets.bottom + (enableSafeAreaBottomInsets ? R.Size.SafeArea.bottom : 0)
-    }
     
     //MARK: - Subviews
     private var navigationView: ASNavigationView? = nil
@@ -147,6 +144,9 @@ class ASListPageView: BaseView {
         view.delegate = self
         view.contentInset = listInsets
         view.isFocusable = true
+        if UIDevice.isPhoneDuo {
+            view.insetsLayoutMarginsFromSafeArea = false
+        }
         return view
     }()
     private var toolView: ASListToolView? = nil
@@ -195,15 +195,23 @@ class ASListPageView: BaseView {
         self.listPage = listPage
         if listPage.sections.count == 0 {
             //Prevent constraint errors
-            super.init(frame: .init(origin: .zero, size: R.Size.WindowSize))
+            super.init(frame: .init(origin: .zero, size: R.Size.ApplicationWindowSize))
         } else {
             super.init(frame: .zero)
         }
-        updateViews()
     }
     
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+    
+    private var hasInit = false
+    
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard !hasInit else { return }
+        updateViews()
+        hasInit = true
     }
 }
 
@@ -215,12 +223,14 @@ extension ASListPageView {
         let containerWidth = env.container.effectiveContentSize.width
         let fallbackWidth = max(collectionView.bounds.width, bounds.width)
         let width = containerWidth > 1 ? containerWidth : fallbackWidth
-        let resolved = width > 1 ? width : R.Size.WindowWidth
+        let resolved = width > 1 ? width : (hostingWindow?.width ?? R.Size.ApplicationWindowSize.width)
         return max(resolved - Self.sectionHorizontalInsets * 2 - Self.supplementaryHorizontalInsets * 2, 1)
     }
     
     private func createLayout() -> UICollectionViewLayout {
-        let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, env in
+        let configuration = UICollectionViewCompositionalLayoutConfiguration()
+        configuration.contentInsetsReference = UIDevice.isPhoneDuo ? .none : .safeArea
+        let layout = UICollectionViewCompositionalLayout(sectionProvider: { [weak self] sectionIndex, env in
             guard let self else { return nil }
             
             //sectionData
@@ -344,9 +354,8 @@ extension ASListPageView {
                                                             leading: Self.sectionHorizontalInsets,
                                                             bottom: hasFooter ? Self.sectionBottomInsetsWithFooter : 0,
                                                             trailing: Self.sectionHorizontalInsets)
-            
             return section
-        }
+        }, configuration: configuration)
         
         layout.register(ASListDecorationPrimaryView.self,
                         forDecorationViewOfKind: String(describing: ASListDecorationPrimaryView.self))
@@ -520,10 +529,7 @@ extension ASListPageView {
         }
         
         if enableSafeAreaBottomInsets {
-            contentInset.bottom += R.Size.SafeArea.bottom
-            if UIDevice.isSmallScreenPhone {
-                contentInset.bottom += R.Size.ContentInsetBottom
-            }
+            contentInset.bottom += R.Size.ContentInsetBottom(window: hostingWindow)
         }
         
         collectionView.contentInset = contentInset
@@ -549,7 +555,7 @@ extension ASListPageView {
             if listPage.bottom != nil, let bottomButton, bottomButton.superview != nil {
                 make.bottom.equalTo(bottomButton.snp.top).offset(-R.Size.ContentSpaceMedium)
             } else {
-                make.bottom.equalToSuperview().inset(contentsBottomInset)
+                make.bottom.equalToSuperview().inset(contentsBottomInset(safeAreaBottom: self.hostingWindow?.safeAreaInsets.bottom ?? 0))
             }
             make.height.equalTo(Self.toolViewHeight)
         }
@@ -590,7 +596,7 @@ extension ASListPageView {
         }
         
         view.snp.remakeConstraints { make in
-            if UIDevice.isPad || (UIDevice.isPhone && UIDevice.isLandscape) {
+            if UIDevice.isPad || (UIDevice.isPhone && self.preferredLayoutStyle == .landscape) {
                 make.width.equalTo(R.Size.ButtonMaxWidth)
                 make.centerX.equalToSuperview()
             } else {
@@ -599,7 +605,7 @@ extension ASListPageView {
                 make.leading.equalTo(enableSafeAreaLeftInsets ? safeAreaLayoutGuide : self).inset(leadingInset)
                 make.trailing.equalTo(enableSafeAreaRightInsets ? safeAreaLayoutGuide : self).inset(trailingInset)
             }
-            make.bottom.equalToSuperview().inset(contentsBottomInset)
+            make.bottom.equalToSuperview().inset(contentsBottomInset(safeAreaBottom: self.hostingWindow?.safeAreaInsets.bottom ?? 0))
             make.height.equalTo(Self.bottomButtonHeight)
         }
         
@@ -676,7 +682,8 @@ extension ASListPageView {
     }
     
     static func calculateMinHeight(listPage: ASListPage,
-                                   containerWidth: CGFloat = R.Size.WindowSize.width) -> CGFloat {
+                                   containerWindow: UIWindow?,
+                                   containerWidth: CGFloat = R.Size.ApplicationWindowSize.width) -> CGFloat {
         
         var height = 0.0
         
@@ -709,10 +716,11 @@ extension ASListPageView {
                 }
             }
             
-            if fixContainerWidth == 0 && (section.header != nil || section.footer != nil) {
-                let countHorizontalSafeArea = containerWidth >= R.Size.WindowWidth - R.Size.SafeArea.horizontal
-                let leftSafeArea = (countHorizontalSafeArea && listPage.enableSafeAreaLeftInsets) ? R.Size.SafeArea.left : 0
-                let rightSafeArea = (countHorizontalSafeArea && listPage.enableSafeAreaRightInsets) ? R.Size.SafeArea.right : 0
+            if fixContainerWidth == 0 && (section.header != nil || section.footer != nil),
+                let window = containerWindow {
+                let countHorizontalSafeArea = containerWidth >= window.width - window.safeAreaInsets.horizontal
+                let leftSafeArea = (countHorizontalSafeArea && listPage.enableSafeAreaLeftInsets) ? window.safeAreaInsets.left : 0
+                let rightSafeArea = (countHorizontalSafeArea && listPage.enableSafeAreaRightInsets) ? window.safeAreaInsets.right : 0
                 fixContainerWidth = containerWidth -
                 //This part isn’t quite right—if the header or footer has line breaks, the calculation might be off.
                 leftSafeArea -
@@ -743,15 +751,14 @@ extension ASListPageView {
         
         height += listPage.listInsets.bottom
         
-        if height >= R.Size.WindowHeight - R.Size.SafeArea.vertical, listPage.enableSafeAreaTopInsets {
-            height += R.Size.SafeArea.top
+        if let window = containerWindow,
+            height >= window.height - window.safeAreaInsets.vertical,
+            listPage.enableSafeAreaTopInsets {
+            height += window.safeAreaInsets.top
         }
         
         if listPage.enableSafeAreaBottomInsets {
-            height += R.Size.SafeArea.bottom
-            if UIDevice.isSmallScreenPhone {
-                height += R.Size.ContentInsetBottom
-            }
+            height += R.Size.ContentInsetBottom(window: containerWindow)
         }
         
         return height
@@ -866,6 +873,10 @@ extension ASListPageView {
             collectionView.deleteSections(IndexSet(availableSections))
         }
         indexView?.reloadData()
+    }
+    
+    func contentsBottomInset(safeAreaBottom: CGFloat) -> CGFloat {
+        listInsets.bottom + pageInsets.bottom + (enableSafeAreaBottomInsets ? safeAreaBottom : 0)
     }
 }
 
