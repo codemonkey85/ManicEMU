@@ -47,7 +47,7 @@ class AddCheatCodeView: BaseView {
         let view = UIView()
         view.addSubview(saveButton)
         saveButton.snp.makeConstraints { make in
-            if UIDevice.isPad || (UIDevice.isPhone && proHUDLayoutStyle() == .landscape) {
+            if UIDevice.isPad || UIDevice.isTV || (UIDevice.isPhone && proHUDLayoutStyle() == .landscape) {
                 make.width.equalTo(R.Size.ButtonMaxWidth)
                 make.centerX.equalToSuperview()
             } else {
@@ -71,7 +71,7 @@ class AddCheatCodeView: BaseView {
         button.allAttributes[.disabled] = disableAttributes
         
         let view = ASButtonView(button)
-        view.enableFocusEffects = false
+        view.focusEffectStyle = .roundCorner
         view.didTapButton = { [weak self] in
             guard let self = self else { return }
             self.collectionView.endEditing(true)

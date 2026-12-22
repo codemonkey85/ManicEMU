@@ -19,7 +19,7 @@ class ShortcutButtonContainerView: UIView {
                 return 11
             case .dos, .amiga, .c64, .doom:
                 return UIDevice.isPhone || (UIDevice.isPad && isLandscape) ? 17 : 25
-            case .flash, .ngc, .wii:
+            case .flash, .ngc, .wii, .ps2:
                 return 8
             case .symbian, .arcade:
                 return 2
@@ -75,6 +75,10 @@ class ShortcutButtonContainerView: UIView {
                 return dimensionValue(50, 50, 40)
             case .snes:
                 return 24
+            case .ps2:
+                return dimensionValue(isLandscape ? 40 : 30, isLandscape ? 50 : 30, 30)
+            case .psv:
+                return 34
             default:
                 return 30
             }
@@ -99,7 +103,9 @@ class ShortcutButtonContainerView: UIView {
                 (gameType == .pce && !isLandscape) ||
                 gameType.usesDOSSkinLayout ||
                 gameType == .wsc ||
-                gameType == .snes {
+                gameType == .snes ||
+                gameType == .psv ||
+                gameType == .ps2 {
                 return .black.withAlphaComponent(0.25)
             } else if gameType == ._3ds && (UIDevice.isPad || UIDevice.isPhoneDuo) {
                 return UIColor(hexString: "#222222")!
@@ -153,9 +159,13 @@ class ShortcutButtonContainerView: UIView {
             return
         }
         
-        if let skin = Database.realm.objects(Skin.self).first(where: { $0.identifier == controllerSkin.identifier }),
-            !skin.supportShortcut {
-            return
+        var isPokeDaisySkin = false
+        
+        if let skin = Database.realm.objects(Skin.self).first(where: { $0.identifier == controllerSkin.identifier }) {
+            if !skin.supportShortcut {
+                return
+            }
+            isPokeDaisySkin = skin.isPokeDaisySkin
         }
         
         guard let hostingWindow else { return }
@@ -165,8 +175,8 @@ class ShortcutButtonContainerView: UIView {
         let traits = ControllerSkin.Traits.defaults(for: hostingWindow)
         let skinAspectRatio = controllerSkin.aspectRatio(for: traits) ?? hostingWindow.bounds.size
         let scaleRatio = CGSize(width: skinFrame.width/skinAspectRatio.width, height: skinFrame.height/skinAspectRatio.height)
-        let interfaceStyle = InterfaceStyle(gameType: game.gameType, isLandscape: traits.orientation == .landscape)
-        let isSpecialConstraintsForDualScreen = (game.gameType == .ds || game.gameType == ._3ds) && (UIDevice.isStandardPhone || UIDevice.isEdgeToEdgePhone)
+        let interfaceStyle = InterfaceStyle(gameType: isPokeDaisySkin ? .ds : game.gameType, isLandscape: traits.orientation == .landscape)
+        let isSpecialConstraintsForDualScreen = (game.gameType == .ds || game.gameType == ._3ds || isPokeDaisySkin) && (UIDevice.isStandardPhone || UIDevice.isEdgeToEdgePhone)
         let commonWidth = gameViewFrame.width - interfaceStyle.offsetX*scaleRatio.width*2
         self.snp.remakeConstraints { make in
             if isSpecialConstraintsForDualScreen {
@@ -236,7 +246,7 @@ class ShortcutButtonContainerView: UIView {
             addSubview(buttonContainerView)
             buttonContainerView.snp.makeConstraints { make in
                 if isSpecialConstraintsForDualScreen {
-                    let width = game.gameType == .ds ? 35 : 32
+                    let width = (game.gameType == .ds || isPokeDaisySkin) ? 35 : 32
                     make.width.equalTo(width)
                     make.height.equalToSuperview().dividedBy(2)
                     if index == 0 {

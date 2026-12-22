@@ -17,6 +17,9 @@ struct FilesSyncCloudInventory {
     var bytesTotal: Int64 = 0
 }
 
+/// Read-only inventory of the legacy iCloud Drive `Documents` tree (iOS only). Feeds the
+/// Drive bridge, which imports files older versions still write there; nothing is uploaded
+/// to Drive any more.
 final class FilesSyncWatchers: NSObject {
     /// One cached row per cloud file, so an emit is pure in-memory aggregation. Reading
     /// ubiquitous attributes is an IPC round trip to the iCloud daemon, and doing it for
@@ -44,6 +47,9 @@ final class FilesSyncWatchers: NSObject {
     private var tokens: [NSObjectProtocol] = []
     private let lock = NSLock()
     private var isRunning = false
+    /// Bumped by `start` and `stop` so a container warmup that is still in flight cannot
+    /// start the query after a newer start, or after sync has already stopped.
+    private var startGeneration = 0
     private var emitWorkItem: DispatchWorkItem?
     /// Only touched on `queryQueue`, which is serial.
     private var entries: [String: CloudEntry] = [:]
@@ -57,14 +63,35 @@ final class FilesSyncWatchers: NSObject {
     }
     
     func start() {
+#if !SIDE_LOAD
         lock.lock()
         if isRunning {
             lock.unlock()
             return
         }
-        guard FileManager.default.ubiquityIdentityToken != nil else {
+        startGeneration += 1
+        let generation = startGeneration
+        lock.unlock()
+        // The identity token is nil on tvOS until the container is requested, and that
+        // request must not run here on the main thread.
+        Task.detached(priority: .utility) { [weak self] in
+            let ready = await FilesSyncUbiquity.prepareContainer()
+            DispatchQueue.main.async {
+                self?.beginMetadataQuery(generation: generation, ready: ready)
+            }
+        }
+#endif
+    }
+
+    private func beginMetadataQuery(generation: Int, ready: Bool) {
+        lock.lock()
+        guard generation == startGeneration, !isRunning else {
             lock.unlock()
-            Log.debug("[iCloud Sync] No iCloud account, skip metadata query")
+            return
+        }
+        guard ready else {
+            lock.unlock()
+            Log.debug("[iCloud Sync] No iCloud Drive container, skip metadata query")
             return
         }
         isRunning = true
@@ -83,6 +110,7 @@ final class FilesSyncWatchers: NSObject {
     
     func stop() {
         lock.lock()
+        startGeneration += 1
         isRunning = false
         let work = emitWorkItem
         emitWorkItem = nil

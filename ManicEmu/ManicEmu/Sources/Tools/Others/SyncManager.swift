@@ -34,17 +34,21 @@ class SyncManager: NSObject {
     
     private override init() {
         super.init()
+#if !SIDE_LOAD
         updateiCloudAccountstatus()
         iCloudAccountChangedNotification = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] _ in
             self?.updateiCloudAccountstatus()
         }
+#endif
     }
     
     func startSync() {
+#if !SIDE_LOAD
         if realmSyncEngine == nil {
             setupRealmSync()
         }
         FilesSyncManager.shared.start()
+#endif
     }
     
     func stopSync() {
@@ -53,6 +57,7 @@ class SyncManager: NSObject {
     }
     
     private func setupRealmSync() {
+#if !SIDE_LOAD
         guard realmSyncEngine == nil else { return }
         IceCream.shared.logAction = { Log.debug($0) }
         let configuration = Database.realm.configuration
@@ -78,12 +83,34 @@ class SyncManager: NSObject {
                 Log.debug("[iCloud Sync]数据库同步初始化结束")
             }
         }
+#endif
     }
     
     private func updateiCloudAccountstatus() {
 #if !SIDE_LOAD
         CKContainer.default().accountStatus { [weak self] status, error in
             self?.iCloudServiceEnable = status == .available
+        }
+#endif
+    }
+
+    /// `true` only when CloudKit has reported an available account. Unknown stays unknown until the callback.
+    func accountIsAvailable(_ completion: @escaping (Bool) -> Void) {
+#if SIDE_LOAD
+        completion(false)
+#else
+        if let iCloudServiceEnable {
+            DispatchQueue.main.async {
+                completion(iCloudServiceEnable)
+            }
+            return
+        }
+        CKContainer.default().accountStatus { [weak self] status, _ in
+            let available = status == .available
+            DispatchQueue.main.async {
+                self?.iCloudServiceEnable = available
+                completion(available)
+            }
         }
 #endif
     }

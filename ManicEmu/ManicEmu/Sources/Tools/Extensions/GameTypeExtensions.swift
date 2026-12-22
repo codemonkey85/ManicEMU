@@ -12,20 +12,20 @@ import RealmSwift
 
 ///通过文件名后缀生成GameType
 extension GameType {
-    static var multiPlatformFileExtensions = ["chd", "iso", "bin", "cue", "m3u", "pbp", "ccd", "zip", "7z", "elf", "dol", "rvz", "wad", "prg"]
+    static var multiPlatformFileExtensions = ["chd", "iso", "bin", "cue", "m3u", "pbp", "ccd", "zip", "7z", "elf", "dol", "rvz", "wad", "prg", "cso", "gz"]
     
     static func gameTypes(multiPlatformFileExtension: String) -> [GameType] {
         let ext = multiPlatformFileExtension.lowercased()
         guard multiPlatformFileExtensions.contains(ext) else { return [] }
         switch ext {
         case "chd":
-            return [.ps1, .psp, .mcd, .ss, .dc, .pce, .amiga]
+            return [.ps1, .psp, .mcd, .ss, .dc, .pce, .amiga, .ps2]
         case "iso":
-            return [.psp, .mcd, .ss, .dos, .ngc, .wii, .amiga]
+            return [.psp, .mcd, .ss, .dos, .ngc, .wii, .amiga, .ps2]
         case "bin":
-            return [.ps1, .md, .gg, .ms, ._32x, .dc, .a2600, .a5200, .a7800, .jaguar, .c64]
+            return [.ps1, .md, .gg, .ms, ._32x, .dc, .a2600, .a5200, .a7800, .jaguar, .c64, .ps2]
         case "cue":
-            return [.ps1, .mcd, .ss, .dc, .dos, .pce, .amiga]
+            return [.ps1, .mcd, .ss, .dc, .dos, .pce, .amiga, .ps2]
         case "m3u":
             return [.ps1, .mcd, .ss, .dc, .dos, .pce, .c64, .amiga, .ngc]
         case "pbp":
@@ -33,11 +33,11 @@ extension GameType {
         case "ccd":
             return [.ps1, .ss, .pce, .amiga]
         case "zip":
-            return [.arcade, .dos, .c64, .amiga]
+            return [.arcade, .dos, .c64, .amiga, .psv]
         case "7z":
             return [.amiga]
         case "elf":
-            return [.psp, .ngc, .wii]
+            return [.psp, .ngc, .wii, .ps2]
         case "dol":
             return [.ngc, .wii]
         case "rvz":
@@ -46,6 +46,10 @@ extension GameType {
             return [.doom, .wii]
         case "prg":
             return [.c64, .jaguar]
+        case "cso":
+            return [.psp, .ps2]
+        case "gz":
+            return [.c64, .ps2]
         default:
             return []
         }
@@ -134,6 +138,10 @@ extension GameType {
             self = .wsc
         } else if ["swf"].contains(ext) {
             self = .flash
+        } else if ["vpk", "pkg", "vci"].contains(ext) {
+            self = .psv
+        } else if ["bin", "iso", "mdf", "chd", "cso", "zso", "gz"].contains(ext) {
+            self = .ps2
         } else {
             self = .notSupport
         }
@@ -240,6 +248,8 @@ extension GameType {
             self = .flash
         } else if shortName.uppercased() == "WiiU".uppercased() {
             self = .wiiu
+        } else if shortName.uppercased() == "PSV" {
+            self = .psv
         } else {
             return nil
         }
@@ -300,6 +310,7 @@ extension GameType {
         case .ws: return "WonderSwan"
         case .flash: return "Adobe Flash"
         case .wiiu: return "Nintendo WiiU"
+        case .psv: return "PlayStation Vita"
         default: return ""
         }
     }
@@ -359,6 +370,7 @@ extension GameType {
         case .ws: return  NSLocalizedString("WS", comment: "")
         case .flash: return  NSLocalizedString("Flash", comment: "")
         case .wiiu: return  NSLocalizedString("WiiU", comment: "")
+        case .psv: return NSLocalizedString("PSV", comment: "")
         case .unknown: return R.string.localizable.unknownPlatform()
         default: return ""
         }
@@ -419,6 +431,7 @@ extension GameType {
         case .ws: return 1999
         case .flash: return 1996
         case .wiiu: return 2012
+        case .psv: return 2011
         default: return 0
         }
     }
@@ -465,6 +478,8 @@ extension GameType {
         case .amiga: return Amiga.core
         case .wsc: return WSC.core
         case .flash: return FLASH.core
+        case .ps2: return PS2.core
+        case .psv: return PSV.core
         default: return nil
         }
     }
@@ -540,10 +555,13 @@ extension GameType {
         case .pce, .turbografx_16: return "pce"
         case .turbografx_cd: return "pcd"
         case .supergrafx: return "pce"
+        case .ps2: return "ps2"
+        case .psv: return "psv"
         default: return localizedShortName.lowercased()
         }
     }
     
+    ///Reuse skin resources—for platforms that haven't designed a skin, a copy of manicskin will be automatically duplicated when the new version launches.
     func reuseGameType() -> GameType {
         if self == .mcd || self == ._32x {
             return .md
@@ -561,35 +579,51 @@ extension GameType {
         } else if self == .ss {
             return [EmulationCore.BeetleSaturn.name, EmulationCore.Yabause.name]
         } else if self == .gba {
-            return [EmulationCore.mGBA.name, EmulationCore.VBAM.name, EmulationCore.gpSP.name]
+            return [EmulationCore.mGBA.name, EmulationCore.VBAM.name, EmulationCore.gpSP.name, EmulationCore.PokeDaisyGBA.name]
         } else if self == .md {
 #if SIDE_LOAD
-            return [EmulationCore.ClownMDEmu.name, EmulationCore.PicoDrive.name]
+            return [EmulationCore.ClownMDEmu.name, EmulationCore.PicoDrive.name, EmulationCore.BlastEm.name]
+#else
+            return [EmulationCore.ClownMDEmu.name, "", EmulationCore.BlastEm.name]
 #endif
         } else if self == .ms || self == .gg || self == .sg1000 {
 #if SIDE_LOAD
-            return [EmulationCore.Gearsystem.name, EmulationCore.PicoDrive.name]
+            return [EmulationCore.Gearsystem.name, EmulationCore.PicoDrive.name, EmulationCore.BlastEm.name]
+#else
+            return [EmulationCore.Gearsystem.name, "", EmulationCore.BlastEm.name]
 #endif
         } else if self == .gb || self == .gbc {
-            return [EmulationCore.Gambatte.name, EmulationCore.mGBA.name, EmulationCore.VBAM.name, EmulationCore.MesenS.name]
+            return [EmulationCore.Gambatte.name, EmulationCore.mGBA.name, EmulationCore.VBAM.name, EmulationCore.MesenS.name, EmulationCore.PokeDaisyGB.name]
         } else if self == .arcade {
 #if SIDE_LOAD
             return [EmulationCore.MAME.name, EmulationCore.FinalBurnNeo.name]
+#else
+            return [EmulationCore.MAME.name, ""]
 #endif
         } else if self == ._3ds {
+#if os(tvOS)
+            return ["", EmulationCore.Azahar.name]
+#else
             return [EmulationCore.Citra.name, EmulationCore.Azahar.name]
+#endif
         } else if self == ._32x {
 #if SIDE_LOAD
-            return [EmulationCore.PicoDrive.name, EmulationCore.JGenesis.name]
+            return [EmulationCore.PicoDrive.name, EmulationCore.JGenesis.name, EmulationCore.BlastEm.name]
+#else
+            return ["", EmulationCore.JGenesis.name, EmulationCore.BlastEm.name]
 #endif
         } else if self == .mcd {
 #if SIDE_LOAD
-            return [EmulationCore.PicoDrive.name, EmulationCore.JGenesis.name, EmulationCore.ClownMDEmu.name]
+            return [EmulationCore.PicoDrive.name, EmulationCore.JGenesis.name, EmulationCore.ClownMDEmu.name, EmulationCore.BlastEm.name]
 #else
-            return ["", EmulationCore.JGenesis.name, EmulationCore.ClownMDEmu.name]
+#if os(tvOS)
+            return ["", "", EmulationCore.ClownMDEmu.name, EmulationCore.BlastEm.name]
+#else
+            return ["", EmulationCore.JGenesis.name, EmulationCore.ClownMDEmu.name, EmulationCore.BlastEm.name]
+#endif
 #endif
         } else if self == .ds {
-            return [EmulationCore.melonDSDS.name, EmulationCore.DeSmuME.name]
+            return [EmulationCore.melonDSDS.name, EmulationCore.DeSmuME.name, EmulationCore.PokeDaisyDS.name]
         } else if self == .j2me {
             return [EmulationCore.J2meJS.name, EmulationCore.freej2me.name]
         } else if self == .ps1 {
@@ -606,7 +640,7 @@ extension GameType {
     
     var reuseSkinGameType: [GameType] {
         if self == .gb || self == .gbc {
-            return [.gb, .gbc]
+            return [.gb, .gbc, .ds]
         } else if self == .md || self == .mcd || self == ._32x {
             return [.md, .mcd, ._32x]
         } else if self == .ms || self == .gg || self == .sg1000 {
@@ -615,6 +649,8 @@ extension GameType {
             return [.nes, .fds]
         } else if self == .dos || self == .doom || self == .c64 || self == .amiga {
             return [.dos, .doom, .c64, .amiga]
+        } else if self == .gba {
+            return [.gba, .ds]
         }
         return [self]
     }
@@ -660,7 +696,7 @@ extension GameType {
         switch self {
         case ._3ds, .ds, .gb, .gba, .gbc, .nes, .fds, .snes, .vb, .pm, .n64, .ns, .ngc, .wii, .wiiu:
             return .nintendo
-        case .ps1, .ps2, .psp:
+        case .ps1, .ps2, .psp, .psv:
             return .sony
         case .md, .mcd, ._32x, .sg1000, .gg, .ms, .ss, .dc:
             return .sega
@@ -693,7 +729,7 @@ extension GameType {
     
     var supportAnalogInput: Bool {
         switch self {
-        case .psp, ._3ds, .arcade, .dc, .ps1, .n64, .dos, .ngc, .wii, .c64, .amiga:
+        case .psp, ._3ds, .arcade, .dc, .ps1, .ps2, .psv, .n64, .dos, .ngc, .wii, .c64, .amiga:
             return true
         default: return false
         }
@@ -835,8 +871,10 @@ extension GameType {
                 image = R.image.flash_group_brand()
             } else if self == .ps2 {
                 image = R.image.ps2_group_brand()
-            } else if self == .wiiu{
+            } else if self == .wiiu {
                 image = R.image.wiiu_group_brand()
+            } else if self == .psv {
+                image = R.image.psv_group_brand()
             }
             Self.brandImageCaches[key] = image
             return image
@@ -847,7 +885,6 @@ extension GameType {
         if self == .ns ||
             self == .xbox360 ||
             self == .xbox ||
-            self == .ps2 ||
             self == .wiiu {
             return true
         }
@@ -857,7 +894,9 @@ extension GameType {
     var supportShaders: Bool {
         if self == .j2me ||
             self == .flash ||
-            externalType {
+            externalType ||
+            self == .ps2 ||
+            self == .psv {
             return false
         }
         return true
@@ -866,6 +905,8 @@ extension GameType {
     var biosItems: [BIOSItem] {
         if self == .mcd {
             return R.BIOS.MegaCDBios
+        } else if self == ._32x {
+            return R.BIOS.S32XBios
         } else if self == .ss {
             return R.BIOS.SaturnBios
         } else if self == .ds {
@@ -880,6 +921,10 @@ extension GameType {
             return R.BIOS.GBCBios
         }  else if self == .gba {
             return R.BIOS.GBABios
+        } else if self == .ngp {
+            return R.BIOS.NGPBios
+        } else if self == .ngpc {
+            return R.BIOS.NGPCBios
         }  else if self == .fds {
             return R.BIOS.FDSBios
         }  else if self == .pm {
@@ -910,6 +955,14 @@ extension GameType {
                              imported: false,
                              desc: R.string.localizable.biosCommondDesc(),
                              required: false)]
+        } else if self == .ps2 {
+            return R.BIOS.PS2Bios
+        } else if self == .psv {
+            return [
+                BIOSItem(fileName: "PSVUPDAT.PUP", imported: false, desc: R.string.localizable.psvBiosDesc1(), required: true),
+                BIOSItem(fileName: "PSP2UPDAT.PUP", imported: false, desc: R.string.localizable.psvBiosDesc2(), required: false),
+                BIOSItem(fileName: "FONT.PUP", imported: false, desc: R.string.localizable.psvBiosDesc3(), required: false)
+            ]
         } else if self == .wii {
             return R.BIOS.WiiBios
         }
@@ -925,7 +978,9 @@ extension GameType {
             self == .gb ||
             self == .gbc ||
             self == .gba ||
-            self == .vb {
+            self == .vb ||
+            self == ._32x ||
+            self == .gg {
             return true
         }
         return false
@@ -944,7 +999,7 @@ extension GameType {
             return .title(localizedName)
         case .brand:
             if let brandImage {
-                return .icon(.image(brandImage), .fixHeight(self == .lynx ? 16 : 20))
+                return .icon(.image(brandImage), .fixHeight(sizeScaled(self == .lynx ? 16 : 20)))
             }
             return .icon(.symbolImage(R.image.category_iconSymbols()), .fixSize(CGSize(R.Size.ButtonExtraExtraSmall)))
         }

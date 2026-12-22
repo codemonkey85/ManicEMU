@@ -8,7 +8,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import RealmSwift
+#if !os(tvOS)
 import Fireworks
+#endif
 
 class GameListView: BaseView {
     lazy var collectionView: BlankSlateCollectionView = {
@@ -48,8 +50,10 @@ class GameListView: BaseView {
         return view
     }()
     
-    ///点击随机游戏撒花效果
+#if !os(tvOS)
+    /// Confetti when the random-game button is tapped.
     private lazy var fireworks = ClassicFireworkController()
+#endif
     
     private lazy var bottomToolView: ASListToolView = {
         let view = ASListToolView(.defaultTool(otherIcons: [
@@ -617,15 +621,18 @@ class GameListView: BaseView {
                 self.coverSizes[gameType] = coverSize
             }
             
+            // Space above the card so the focus lift clears a pinned header.
+            // The group grows by this amount; the item stays at the calculated card height.
+            let focusLiftInset = R.Size.ContentSpaceExtraSmall / 2
             let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: widthDimension,
                                                                                  heightDimension: .absolute(itemEstimatedHeight)))
             group = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
-                                                                                          heightDimension: .absolute(itemEstimatedHeight)),
+                                                                                          heightDimension: .absolute(itemEstimatedHeight + focusLiftInset)),
                                                        subitem: item, count: Int(column))
             
             group.interItemSpacing = NSCollectionLayoutSpacing.fixed(itemSpacing)
             let groupHorizontalInset = R.Size.ContentSpaceMedium-R.Size.GamesListSelectionEdge
-            group.contentInsets = NSDirectionalEdgeInsets(top: 0,
+            group.contentInsets = NSDirectionalEdgeInsets(top: focusLiftInset,
                                                           leading: groupHorizontalInset,
                                                           bottom: 0,
                                                           trailing: groupHorizontalInset)
@@ -1019,7 +1026,9 @@ extension GameListView: UICollectionViewDataSource {
             header.randomButton.didTapButton = { [weak self, weak header] in
                 guard let self = self else { return }
                 guard let header = header else { return }
+#if !os(tvOS)
                 self.fireworks.addFireworks(count: 4, around: header.randomButton)
+#endif
                 let randomSection = Int(arc4random()) % self.normalDatas.count
                 if let games = self.normalDatas[self.sortDatasKeys()[randomSection]] {
                     let randomGame = games[Int(arc4random()) % games.count]

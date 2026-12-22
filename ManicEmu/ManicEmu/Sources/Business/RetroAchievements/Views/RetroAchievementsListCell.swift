@@ -203,7 +203,7 @@ class RetroAchievementsListCell: UICollectionViewCell {
                 var column = 4.0
                 if UIDevice.isPhone && self.preferredLayoutStyle == .landscape {
                     column = 8.0
-                } else if UIDevice.isPad && self.preferredLayoutStyle == .landscape {
+                } else if (UIDevice.isPad || UIDevice.isTV) && self.preferredLayoutStyle == .landscape {
                     column = 6.0
                 }
                 let cellSize = (env.container.contentSize.width - R.Size.ContentSpaceHuge*2 - R.Size.ContentSpaceSmall*(column-1))/column
@@ -227,7 +227,11 @@ class RetroAchievementsListCell: UICollectionViewCell {
             let achievement = datas[indexPath.row]
             cell.setData(achievement: achievement, isHardcoreList: isHardcoreList)
             cell.enablePressEffect = true
-            cell.enableFocusEffects = false
+            cell.focusEffectStyle = .roundCorner
+            cell.onFocusChange = { [weak self] isFocus in
+                guard let self, isFocus else { return }
+                self.collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: true)
+            }
             return cell
         }
         

@@ -41,7 +41,7 @@ class PurchaseView: BaseView, ViewTransition {
         }
         restorePurchase.addTapGesture { [weak self] gesture in
             guard let self = self else { return }
-            //恢复购买
+            // Restore purchases
             UIView.makeLoading()
             PurchaseManager.restore { [weak self] isSuccess in
                 guard let self = self else { return }
@@ -56,7 +56,18 @@ class PurchaseView: BaseView, ViewTransition {
                 
             }
         }
+        restorePurchase.onFocusChange = { [weak restorePurchase] focused in
+            guard let restorePurchase else { return }
+            guard UIDevice.isDarkMode else { return }
+            if focused {
+                restorePurchase.textColor = R.Color.LabelPrimary
+            } else {
+                restorePurchase.textColor = R.Color.LabelPrimary.forceStyle(.dark)
+            }
+        }
         
+        // The offer code redeem sheet does not exist on Apple TV.
+        #if !os(tvOS)
         if #available(iOS 16.0, *) {
             let redeemOfferCode = UILabel()
             redeemOfferCode.isUserInteractionEnabled = true
@@ -71,7 +82,7 @@ class PurchaseView: BaseView, ViewTransition {
             }
             redeemOfferCode.addTapGesture { [weak self] gesture in
                 guard let self = self else { return }
-                //兑换优惠码
+                // Redeem an offer code
                 PurchaseManager.redeemOfferCode { [weak self] isCompleted, isMember in
                     guard let self else { return }
                     if isMember {
@@ -84,7 +95,17 @@ class PurchaseView: BaseView, ViewTransition {
                     }
                 }
             }
+            redeemOfferCode.onFocusChange = { [weak redeemOfferCode] focused in
+                guard let redeemOfferCode else { return }
+                guard UIDevice.isDarkMode else { return }
+                if focused {
+                    redeemOfferCode.textColor = R.Color.LabelPrimary
+                } else {
+                    redeemOfferCode.textColor = R.Color.LabelPrimary.forceStyle(.dark)
+                }
+            }
         }
+        #endif
         
         return view
     }()
@@ -147,7 +168,7 @@ class PurchaseView: BaseView, ViewTransition {
     }
 
     private var layoutMode: LayoutMode {
-        if UIDevice.isPhone, preferredLayoutStyle == .landscape {
+        if (UIDevice.isPhone || UIDevice.isTV), preferredLayoutStyle == .landscape {
             return .phoneLandscape
         }
         if UIDevice.isPhoneDuoCompactWidth {
@@ -158,7 +179,7 @@ class PurchaseView: BaseView, ViewTransition {
 
     private func updateViewsConstraits() {
         backgroundGradientView.snp.remakeConstraints { make in
-            if UIDevice.isPhone, preferredLayoutStyle == .landscape {
+            if (UIDevice.isPhone || UIDevice.isTV), preferredLayoutStyle == .landscape {
                 make.top.equalToSuperview()
                 make.leading.bottom.trailing.equalTo(featureView)
             } else {
@@ -173,7 +194,7 @@ class PurchaseView: BaseView, ViewTransition {
         }
         
         featureView.snp.remakeConstraints { make in
-            if UIDevice.isPhone, preferredLayoutStyle == .landscape {
+            if (UIDevice.isPhone || UIDevice.isTV), preferredLayoutStyle == .landscape {
                 make.top.equalToSuperview().offset(R.Size.NavigationHeight)
                 make.leading.bottom.equalToSuperview()
                 make.width.equalToSuperview().dividedBy(2)
@@ -188,7 +209,7 @@ class PurchaseView: BaseView, ViewTransition {
         }
         
         priceView.snp.remakeConstraints { make in
-            if UIDevice.isPhone, preferredLayoutStyle == .landscape {
+            if (UIDevice.isPhone || UIDevice.isTV), preferredLayoutStyle == .landscape {
                 make.top.equalToSuperview().offset(R.Size.NavigationHeight)
                 make.bottom.equalToSuperview()
                 if UIDevice.isPhoneDuoCompactWidth {

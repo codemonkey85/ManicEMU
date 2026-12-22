@@ -11,6 +11,7 @@
 
 enum System: CaseIterable
 {
+    case psv
     case wiiu
     case flash
     case wsc
@@ -61,7 +62,60 @@ enum System: CaseIterable
         return systems
     }
     
+#if os(tvOS)
+    /// Platforms enabled on Apple TV. This is the only switch for the TV platform list.
+    static let tvEnabled: [System] = [
+        .psv,
+        .wsc,
+        .ps2,
+        .amiga,
+        .c64,
+        .ngp,
+        .pce,
+        .ngc,
+        .wii,
+        .symbian,
+        .dos,
+        .doom,
+        .jaguar,
+        .lynx,
+        .a7800,
+        .a5200,
+        .a2600,
+        .arcade,
+        .dc,
+        .ps1,
+        .pm,
+        .vb,
+        .n64,
+        .ss,
+        .ms,
+        .gg,
+        .sg1000,
+        .md,
+        .mcd,
+        ._32x,
+        .psp,
+        ._3ds,
+        .ds,
+        .gba,
+        .gbc,
+        .gb,
+        .nes,
+        .fds,
+        .snes
+    ]
+#endif
+    
     static var allCores: [DeltaCoreProtocol] {
+#if os(tvOS)
+        return allPlatformCores.filter { core in tvEnabled.contains { $0.gameType == core.gameType } }
+#else
+        return allPlatformCores
+#endif
+    }
+    
+    private static var allPlatformCores: [DeltaCoreProtocol] {
         return [NES.core,
                 SNES.core,
                 ThreeDS.core,
@@ -100,13 +154,25 @@ enum System: CaseIterable
                 C64.core,
                 Amiga.core,
                 WSC.core,
-                FLASH.core]
+                FLASH.core,
+                PS2.core,
+                PSV.core
+        ]
     }
     
     ///Returns all supported game types.
     ///By default, it uses the user's sorting order.
     ///If the user has not set a sorting order, it returns them in reverse order based on the sequence of newly added platforms.
     static var allGameTypes: [GameType] {
+#if os(tvOS)
+        let enabledGameTypes = tvEnabled.map { $0.gameType }
+        return orderedGameTypes.filter { enabledGameTypes.contains($0) }
+#else
+        return orderedGameTypes
+#endif
+    }
+    
+    private static var orderedGameTypes: [GameType] {
         let allSystems = System.allCases
         if var gameTypeOrders = R.Config.PlatformOrder {
             if gameTypeOrders.count != allSystems.count {
@@ -173,6 +239,7 @@ extension System {
         case .wsc: return .wsc
         case .flash: return .flash
         case .wiiu: return .wiiu
+        case .psv: return .psv
         }
     }
 }

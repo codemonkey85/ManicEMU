@@ -30,7 +30,7 @@ class RetroLoginFooterReusableView: UICollectionReusableView {
         super.init(frame: frame)
         addSubview(button)
         button.snp.makeConstraints { make in
-            make.leading.trailing.equalToSuperview().inset(R.Size.ContentSpaceHuge)
+            make.leading.trailing.equalToSuperview().inset(R.Size.ContentSpaceHuge * (UIDevice.isTV ? 2 : 1))
             make.height.equalTo(R.Size.ItemHeightMedium)
             make.top.equalToSuperview().offset(R.Size.ItemHeightSmall)
         }
@@ -130,9 +130,9 @@ class RetroAchievementsLoginView: BaseView {
             //group布局
             let group = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(TitleInputCollectionViewCell.CellHeight)), subitems: [item])
             group.contentInsets = NSDirectionalEdgeInsets(top: 0,
-                                                          leading: R.Size.ContentSpaceMedium,
+                                                          leading: R.Size.ContentSpaceMedium * (UIDevice.isTV ? 2 : 1),
                                                           bottom: 0,
-                                                          trailing: R.Size.ContentSpaceMedium)
+                                                          trailing: R.Size.ContentSpaceMedium * (UIDevice.isTV ? 2 : 1))
             //section布局
             let section = NSCollectionLayoutSection(group: group)
             section.interGroupSpacing = R.Size.ContentSpaceHuge
@@ -201,6 +201,7 @@ extension RetroAchievementsLoginView: UICollectionViewDataSource {
         footer.button.titleLabel.text = R.string.localizable.achievementsLoginTitle()
         button = footer.button
         updateButton()
+        footer.button.removeTapGestureRecognizers()
         footer.button.addTapGesture { [weak self] gesture in
             guard let self else { return }
             guard let username = self.username, !username.isEmpty, let password = self.password, !password.isEmpty else {

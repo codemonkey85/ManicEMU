@@ -10,8 +10,15 @@ import UniformTypeIdentifiers
 import IceCream
 import Kingfisher
 import RealmSwift
+#if os(iOS)
 import Haptica
+#endif
 import ProHUD
+
+/// Holds the next BIOS prompt until that import page finishes.
+private final class WatchFirmwarePrompt {
+    var run: (([String]) -> Void)?
+}
 
 extension GameOption {
     func performAction(with games: [Game],
@@ -61,6 +68,10 @@ extension GameOption {
             ShareManager.shareFiles(games: games, shareFileType: .rom, in: scene)
             
         case .importSave:
+            if firstGame.gameType == .psv {
+                importPSVSave(firstGame, in: scene)
+                return
+            }
             if showSaveTipsIfNeed(games: games) {
                 return
             }
@@ -103,6 +114,10 @@ extension GameOption {
             }, in: scene)
             
         case .shareSave:
+            if firstGame.gameType == .psv {
+                sharePSVSave(firstGame, in: scene)
+                return
+            }
             if showSaveTipsIfNeed(games: games) {
                 return
             }
@@ -117,6 +132,7 @@ extension GameOption {
                     guard game.gameType == .symbian, game.ngageRelativeFiles.isEmpty else { return [] }
                     return game.symbianInstallPackages
                 }
+                let psvTitleIDs = games.filter { $0.gameType == .psv }.map { $0.psvTitleID }
                 let performDelete = {
                     Game.change { realm in
                         for game in games {
@@ -127,6 +143,8 @@ extension GameOption {
                                 if !game.ngageRelativeFiles.isEmpty {
                                     game.uninstallFromSymbianStorage()
                                 }
+                            } else if game.gameType == .psv {
+                                // The installed app is removed from ux0 before this write.
                             } else if !game.isUrlGame, game.isRomExtsts {
                                 if game.gameType == ._3ds, game.fileExtension.lowercased() == "app", let range = game.romUrl.path.range(of: "/content/") {
                                     let gamePath = String(game.romUrl.path[...range.lowerBound])
@@ -194,8 +212,11 @@ extension GameOption {
                             }
                         }
                     }
+#if os(tvOS)
+                    TVTopShelfPublisher.shared.publish()
+#endif
                 }
-                if sisUninstallJobs.isEmpty {
+                if sisUninstallJobs.isEmpty && psvTitleIDs.isEmpty {
                     performDelete()
                     return
                 }
@@ -204,6 +225,7 @@ extension GameOption {
                     for job in sisUninstallJobs {
                         LibretroCore.uninstallSymbianGame(withUid: job.uid, index: job.index)
                     }
+                    PSVEmulatorBridge.deleteApps(psvTitleIDs)
                     DispatchQueue.main.async {
                         performDelete()
                         UIView.hideLoading()
@@ -242,13 +264,17 @@ extension GameOption {
             }
             
         case .copyLink:
+#if os(tvOS)
+            // Filtered out of tvOS menus (see GameOption.availableOptions).
+            break
+#else
             if firstGame.gameType == .ns {
                 UIPasteboard.general.string = R.URLs.MeloNXGameLaunch(gameId: firstGame.id).absoluteString
             } else if firstGame.gameType == .xbox360 {
                 UIPasteboard.general.string = R.URLs.XeniOSGameLaunch(gameId: firstGame.id).absoluteString
             } else if firstGame.gameType == .xbox {
                 UIPasteboard.general.string = R.URLs.DukeXGameLaunch(gameId: firstGame.id).absoluteString
-            } else if firstGame.gameType == .ps2 {
+            } else if firstGame.isExternalPS2 {
                 UIPasteboard.general.string = R.URLs.ARMSX2GameLaunch(gameId: firstGame.id).absoluteString
             } else {
                 UIPasteboard.general.string = "manicemu://launch/\(firstGame.id)"
@@ -278,6 +304,7 @@ extension GameOption {
                     }
                 })
             }
+#endif
             
         case .retroAchievements:
             if !firstGame.supportRetroAchievements {
@@ -316,6 +343,10 @@ extension GameOption {
             })
             
         case .manual:
+#if os(tvOS)
+            // GameplayManualsView imports PDFKit, which is not in the tvOS dyld cache.
+            break
+#else
             pauseEmulationIfNeed()
             if firstGame.isManualsExists {
                 GameplayManualsView.show(game: firstGame, hideCompletion: {
@@ -350,6 +381,7 @@ extension GameOption {
                     }
                 })
             }
+#endif
             
         case .language:
             let languages = firstGame.supportedLanguages
@@ -677,12 +709,13 @@ extension GameOption {
             
         case .coreSettings:
             pauseEmulationIfNeed()
-            if firstGame.isJ2MECore {
-                J2MESettingView.show(game: firstGame, hideCompletion: {
+            #if os(tvOS)
+            if firstGame.isPCSX2Core {
+                PS2CoreConfigsView.show(games: games, hideCompletion: { _ in
                     resumeEmulationIfNeed()
                 })
-            } else if firstGame.isCitra3DS {
-                CitraAdvancedSettingView.show(hideCompletion: {
+            } else if firstGame.isPSVCore {
+                PSVCoreConfigsView.show(game: firstGame, hideCompletion: {
                     resumeEmulationIfNeed()
                 })
             } else {
@@ -694,6 +727,33 @@ extension GameOption {
                     }
                 })
             }
+            #else
+            if firstGame.isJ2MECore {
+                J2MESettingView.show(game: firstGame, hideCompletion: {
+                    resumeEmulationIfNeed()
+                })
+            } else if firstGame.isCitra3DS {
+                CitraAdvancedSettingView.show(hideCompletion: {
+                    resumeEmulationIfNeed()
+                })
+            } else if firstGame.isPCSX2Core {
+                PS2CoreConfigsView.show(games: games, hideCompletion: { _ in
+                    resumeEmulationIfNeed()
+                })
+            } else if firstGame.isPSVCore {
+                PSVCoreConfigsView.show(game: firstGame, hideCompletion: {
+                    resumeEmulationIfNeed()
+                })
+            } else {
+                LibretroCoreConfigsView.show(games: games, hideCompletion: { changeConfigs in
+                    resumeEmulationIfNeed()
+                    if changeConfigs.count > 0,
+                       PlayViewController.isGaming {
+                        LibretroCore.sharedInstance().updateRunningCoreConfigs(changeConfigs, flush: false)
+                    }
+                })
+            }
+            #endif
             
         case .saveState:
             if !PurchaseManager.isMember && firstGame.gameSaveStates.filter({ $0.type == .manualSaveState }).count >= R.Numbers.NonMemberManualSaveGameCount {
@@ -800,9 +860,13 @@ extension GameOption {
         case .swapScreen:
             performSwitchAction(with: games, accessoryChange: accessoryChange)
 
+        case .dualScreenPosition:
+            performDualScreenPosition(with: games, accessoryChange: accessoryChange)
+
         case .resolution:
             if performImmediately {
-                performResolution(games: games, resolution: firstGame.resolution.next)
+                let next = firstGame.gameType == .ps2 ? firstGame.resolution.nextForPS2 : firstGame.resolution.next
+                performResolution(games: games, resolution: next)
             } else {
                 performStringAction(with: games, in: scene, accessoryChange: accessoryChange)
             }
@@ -914,6 +978,10 @@ extension GameOption {
             performStringAction(with: games, in: scene, accessoryChange: accessoryChange)
 
         case .triggerPro:
+#if os(tvOS)
+            // Filtered out of tvOS menus (see GameOption.availableOptions).
+            break
+#else
             let triggers = Trigger.supportTriggers(gameType: firstGame.gameType)
             if triggers.count == 0 {
                 pauseEmulationIfNeed()
@@ -982,6 +1050,7 @@ extension GameOption {
                     }
                 })
             }
+#endif
 
         case .screenScaling:
             performStringAction(with: games, in: scene, accessoryChange: accessoryChange)
@@ -1121,12 +1190,199 @@ extension GameOption {
             hideSheetInGaming()
             
         case .skinButtonBinding:
+#if os(tvOS)
+            // Filtered out of tvOS menus (see GameOption.availableOptions).
+            break
+#else
             SkinButtonBindingView.show(games: games)
+#endif
             
         case .bitbop:
             BitBopKit.sendToBitBop(games: games, in: scene)
+            
+        case .tvHideSkin:
+            performSwitchAction(with: games, accessoryChange: accessoryChange)
+            
+        case .tvScaling:
+            performStringAction(with: games, in: scene, accessoryChange: accessoryChange)
+            
+        case .tvLayout:
+            performStringAction(with: games, in: scene, accessoryChange: accessoryChange)
+        case .playOnWatch:
+#if os(iOS) && (SIDE_LOAD_WATCH || !SIDE_LOAD)
+            performPlayOnWatch(with: games, in: scene, accessoryChange: accessoryChange)
+#else
+            break
+#endif
+        case .psvEnableRearTouch:
+            performSwitchAction(with: games, accessoryChange: accessoryChange)
+        case .psvUpdate:
+            updatePSVCommunityContent()
+        case .psvPatch:
+            PSVPatchView.show(game: firstGame)
+        case .psvMod:
+            PSVModView.show(game: firstGame)
+        case .psvTrophy:
+            PSVTrophyView.show(game: firstGame)
+        case .toggleCompanion:
+            guard firstGame.gameType == .ds, firstGame.defaultCore == 2, PlayViewController.isGaming else { return }
+            let key = SpecialCoreOption.pokedaisy_companion_view.rawValue
+            LibretroCore.sharedInstance().updateRunningCoreConfigs([
+                key: GameOption.pokeDaisyCompanionEnabled ? "disabled" : "enabled"
+            ], flush: true)
+            accessoryChange?()
+
+        case .shakeAction:
+            hideSheetInGaming()
+            PlayViewController.shakeAction()
         }
     }
+    
+    private func updatePSVCommunityContent() {
+        UIView.makeLoading()
+        PSVEmulatorBridge.updateCommunityContent { result in
+            UIView.hideLoading()
+            switch result {
+            case .success(let update):
+                UIView.makeToast(message: R.string.localizable.psvPatchesDownloaded(update.patches, update.games, update.cheatFiles))
+            case .failure:
+                UIView.makeToast(message: R.string.localizable.psvPatchesDownloadFailed())
+            }
+        }
+    }
+    
+    private func importPSVSave(_ game: Game, in scene: UIWindowScene?) {
+        var types = [UTType.folder]
+        if let zip = UTType(filenameExtension: "zip") {
+            types.append(zip)
+        }
+        // Game is a Realm object. Read it before the background queue; RLMException is not a Swift error.
+        let titleID = game.psvTitleID
+        FilesImporter.shared.presentImportController(supportedTypes: types,
+                                                     allowsMultipleSelection: false,
+                                                     manualHandle: { urls in
+            guard let url = urls.first else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try PSVEmulatorBridge.importSave(titleID: titleID, from: url)
+                    DispatchQueue.main.async {
+                        UIView.makeToast(message: R.string.localizable.psvSaveImported())
+                    }
+                } catch let error as PSVContentError {
+                    let message: String
+                    switch error {
+                    case .encryptedSave: message = R.string.localizable.psvSaveEncrypted()
+                    case .wrongSave, .noSave: message = R.string.localizable.psvSaveWrongGame()
+                    default: message = R.string.localizable.psvSaveImportFailed()
+                    }
+                    DispatchQueue.main.async { UIView.makeToast(message: message) }
+                } catch {
+                    DispatchQueue.main.async { UIView.makeToast(message: R.string.localizable.psvSaveImportFailed()) }
+                }
+            }
+        }, in: scene)
+    }
+    
+    private func sharePSVSave(_ game: Game, in scene: UIWindowScene?) {
+        UIView.makeLoading()
+        let titleID = game.psvTitleID
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let url = try PSVEmulatorBridge.exportSave(titleID: titleID)
+                DispatchQueue.main.async {
+                    UIView.hideLoading()
+                    ShareManager.shareFile(fileUrl: url, in: scene)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    UIView.hideLoading()
+                    UIView.makeToast(message: R.string.localizable.psvNoSave())
+                }
+            }
+        }
+    }
+
+#if os(iOS) && (SIDE_LOAD_WATCH || !SIDE_LOAD)
+    /// Membership is required to turn the switch on. Turning it off always deletes the watch copy.
+    /// NGP, NGPC, and FDS stay off until their BIOS is imported. GB, GBC, and GBA send a BIOS only when one is already imported.
+    /// Several games pick On or Off in a sheet instead of toggling from the first mixed row.
+    private func performPlayOnWatch(with games: [Game],
+                                    in scene: UIWindowScene?,
+                                    accessoryChange: (() -> Void)?) {
+        guard games.count > 1 else {
+            let key = ExtraKey.playOnWatch.rawValue
+            let enable = games.contains { ($0.getExtraBool(key: key) ?? false) == false }
+            applyPlayOnWatch(enable, games: games, in: scene, accessoryChange: accessoryChange)
+            return
+        }
+        let key = ExtraKey.playOnWatch.rawValue
+        let firstValue = games[0].getExtraBool(key: key) ?? false
+        let selectedIndex: Int? = games.allSatisfy {
+            ($0.getExtraBool(key: key) ?? false) == firstValue
+        } ? (firstValue ? 0 : 1) : nil
+        OptionsSheetView.show(icon: icon,
+                              title: title,
+                              detail: R.string.localizable.playOnWatchDetail(),
+                              options: [R.string.localizable.on(), R.string.localizable.off()],
+                              selectedIndex: selectedIndex,
+                              completion: { index in
+            guard let index else { return }
+            self.applyPlayOnWatch(index == 0, games: games, in: scene, accessoryChange: accessoryChange)
+        })
+    }
+
+    private func applyPlayOnWatch(_ enable: Bool,
+                                  games: [Game],
+                                  in scene: UIWindowScene?,
+                                  accessoryChange: (() -> Void)?) {
+        let key = ExtraKey.playOnWatch.rawValue
+        if enable && !PurchaseManager.isMember {
+            topViewController(in: scene)?.present(PurchaseViewController(featuresType: .advance), animated: true)
+            accessoryChange?()
+            return
+        }
+        let blocked = enable
+            ? games.filter { ($0.getExtraBool(key: key) ?? false) == false && !WatchSyncService.shared.firmwareAvailable(for: $0.effectiveGameType) }
+            : []
+        let blockedIDs = Set(blocked.map(\.id))
+        commitPlayOnWatch(enable, games: games.filter { !blockedIDs.contains($0.id) }, key: key)
+        if enable && PlayViewController.isGaming, let first = games.first, !blockedIDs.contains(first.id) {
+            WatchSyncService.shared.setPlaying(gameId: first.id)
+        }
+        accessoryChange?()
+        guard !blocked.isEmpty else { return }
+        let firstID = games.first?.id
+        let prompt = WatchFirmwarePrompt()
+        prompt.run = { [weak prompt] pendingIDs in
+            guard let prompt else { return }
+            let pending = pendingIDs.compactMap { Database.realm.object(ofType: Game.self, forPrimaryKey: $0) }
+            let ready = pending.filter { WatchSyncService.shared.firmwareAvailable(for: $0.effectiveGameType) }
+            let waiting = pending.filter { !WatchSyncService.shared.firmwareAvailable(for: $0.effectiveGameType) }
+            if !ready.isEmpty {
+                GameOption.playOnWatch.commitPlayOnWatch(true, games: ready, key: key)
+                if PlayViewController.isGaming, let firstID, ready.contains(where: { $0.id == firstID }) {
+                    WatchSyncService.shared.setPlaying(gameId: firstID)
+                }
+                accessoryChange?()
+            }
+            guard let next = waiting.first else { return }
+            BIOSSelectionView.show(gameType: next.effectiveGameType, onImported: { [prompt] in
+                guard WatchSyncService.shared.firmwareAvailable(for: next.effectiveGameType) else { return }
+                prompt.run?(pendingIDs)
+            })
+        }
+        prompt.run?(blocked.map(\.id))
+    }
+
+    private func commitPlayOnWatch(_ enable: Bool, games: [Game], key: String) {
+        for game in games {
+            let current = game.getExtraBool(key: key) ?? false
+            if current == enable { continue }
+            game.updateExtra(key: key, value: enable)
+            WatchSyncService.shared.setEnabled(enable, game: game)
+        }
+    }
+#endif
     
     private func performSwitchAction(with games: [Game],
                                      accessoryChange: (() -> Void)? = nil,
@@ -1142,6 +1398,10 @@ extension GameOption {
             firstGameTimeConsumingValue = (firstGame.getExtraBool(key: ExtraKey.forceFullSkin.rawValue) ?? false)
         } else if self == .rewind {
             firstGameTimeConsumingValue = (firstGame.getExtraBool(key: ExtraKey.rewind.rawValue) ?? false)
+        } else if self == .tvHideSkin {
+            firstGameTimeConsumingValue = (firstGame.getExtraBool(key: ExtraKey.tvHideSkin.rawValue) ?? false)
+        } else if self == .psvEnableRearTouch {
+            firstGameTimeConsumingValue = (firstGame.getExtraBool(key: ExtraKey.psvEnableRearTouch.rawValue) ?? false)
         }
         
         if games.count == 1 {
@@ -1183,6 +1443,15 @@ extension GameOption {
             } else if self == .rewind {
                 firstGame.updateExtra(key: ExtraKey.rewind.rawValue, value: !(firstGameTimeConsumingValue ?? false))
                 PlayViewController.updateRewind()
+            } else if self == .tvHideSkin {
+                let hideSkin = !(firstGameTimeConsumingValue ?? false)
+                firstGame.updateExtra(key: ExtraKey.tvHideSkin.rawValue, value: hideSkin)
+                PlayViewController.updateTVHideSkin()
+                hideSheetInGaming()
+            } else if self == .psvEnableRearTouch {
+                let rear = !(firstGameTimeConsumingValue ?? false)
+                firstGame.updateExtra(key: ExtraKey.psvEnableRearTouch.rawValue, value: rear)
+                PlayViewController.updatePSVRearTouch()
             }
         } else {
             var selectedIndex: Int? = nil
@@ -1196,7 +1465,8 @@ extension GameOption {
                 self == .volume && $0.volume == firstGame.volume ||
                 self == .swapScreen && $0.swapScreen == firstGame.swapScreen ||
                 self == .hideControls && ($0.getExtraBool(key: ExtraKey.forceFullSkin.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false) ||
-                self == .rewind && ($0.getExtraBool(key: ExtraKey.rewind.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false)
+                self == .rewind && ($0.getExtraBool(key: ExtraKey.rewind.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false) ||
+                self == .tvHideSkin && ($0.getExtraBool(key: ExtraKey.tvHideSkin.rawValue) ?? false) == (firstGameTimeConsumingValue ?? false)
             }) {
                 if self == .jit {
                     selectedIndex = firstGame.jit ? 0 : 1
@@ -1215,6 +1485,8 @@ extension GameOption {
                 } else if self == .hideControls {
                     selectedIndex = (firstGameTimeConsumingValue ?? false) ? 0 : 1
                 } else if self == .rewind {
+                    selectedIndex = (firstGameTimeConsumingValue ?? false) ? 0 : 1
+                } else if self == .tvHideSkin {
                     selectedIndex = (firstGameTimeConsumingValue ?? false) ? 0 : 1
                 }
             }
@@ -1237,6 +1509,8 @@ extension GameOption {
                 detail = R.string.localizable.microphoneTips()
             } else if self == .rewind {
                 detail = R.string.localizable.rewindDesc()
+            } else if self == .tvHideSkin {
+                detail = R.string.localizable.tvHideSkinDetail()
             }
             
             OptionsSheetView.show(icon: icon,
@@ -1266,7 +1540,13 @@ extension GameOption {
                             game.updateExtra(key: ExtraKey.forceFullSkin.rawValue, value: index == 0)
                         } else if self == .rewind {
                             game.updateExtra(key: ExtraKey.rewind.rawValue, value: index == 0)
+                        } else if self == .tvHideSkin {
+                            game.updateExtra(key: ExtraKey.tvHideSkin.rawValue, value: index == 0)
                         }
+                    }
+                    if self == .tvHideSkin {
+                        PlayViewController.updateTVHideSkin()
+                        hideSheetInGaming()
                     }
                     accessoryChange?()
                     if games.allSatisfy({ $0.isDolphinCore }) {
@@ -1277,6 +1557,67 @@ extension GameOption {
         }
     }
     
+    private func performDualScreenPosition(with games: [Game],
+                                           accessoryChange: (() -> Void)? = nil) {
+        guard let firstGame = games.first else { return }
+        var size = firstGame.dualScreenSize
+        var corner = firstGame.dualScreenCorner
+
+        func page() -> ASListPage {
+            let sizeCells = GameOption.DualScreenSize.allCases.map {
+                ASListPage.Cell.iconTitleDetailRadioCell(title: $0.title, isSelected: $0 == size)
+            }
+            let cornerCells = GameOption.DualScreenCorner.allCases.map {
+                ASListPage.Cell.iconTitleDetailRadioCell(title: $0.title, isSelected: $0 == corner)
+            }
+            return ASListPage(navigation: .defaultNavigation(title: title, titleIcon: icon),
+                              sections: [
+                                .init(cells: sizeCells,
+                                      header: .texts([
+                                        .smallText(R.string.localizable.dualScreenPositionDetail(), numberOfLines: 0),
+                                        .mediumText(R.string.localizable.dualScreenSizeGroup(), color: R.Color.LabelSecondary)
+                                      ], pin: false)),
+                                .init(cells: cornerCells,
+                                      header: .texts([
+                                        .mediumText(R.string.localizable.dualScreenPositionGroup(), color: R.Color.LabelSecondary)
+                                      ], pin: false))
+                              ])
+        }
+
+        func apply() {
+            games.forEach {
+                $0.updateExtra(key: ExtraKey.dualScreenSize.rawValue, value: size.rawValue)
+                $0.updateExtra(key: ExtraKey.dualScreenPosition.rawValue, value: corner.rawValue)
+            }
+            accessoryChange?()
+            if PlayViewController.isGaming {
+                PlayViewController.updateDualScreenViews()
+            }
+        }
+
+        pauseEmulationIfNeed()
+        ASSheetView.show(.init(style: .listPage(page())), action: { action, updation in
+            if action.listPageValue?.navigationValue?.isTapClose == true {
+                return .dismiss()
+            }
+            guard let indexPath = action.listPageValue?.normalItemValue?.indexPath else {
+                return .dismiss()
+            }
+            if indexPath.section == 0, let next = GameOption.DualScreenSize(rawValue: indexPath.row) {
+                size = next
+            } else if indexPath.section == 1, let next = GameOption.DualScreenCorner(rawValue: indexPath.row) {
+                corner = next
+            } else {
+                return .none
+            }
+            apply()
+            updation?(.listPage(page()))
+            return .none
+        }, dismiss: {
+            resumeEmulationIfNeed()
+        })
+    }
+
     private func performStringAction(with games: [Game],
                                      in scene: UIWindowScene?,
                                      accessoryChange: (() -> Void)? = nil) {
@@ -1317,6 +1658,8 @@ extension GameOption {
         } else if self == .resolution {
             if firstGame.gameType == .ps1 {
                 options = GameOption.Resolution.AllResolutionTitleForPS1
+            } else if firstGame.gameType == .ps2 {
+                options = GameOption.Resolution.ResolutionForPS2.map(\.title)
             } else if firstGame.isN64ParaLLEl {
                 options = GameOption.Resolution.AllResolutionTitleForN64ParaLLEl
             } else {
@@ -1334,8 +1677,8 @@ extension GameOption {
                     //Gambatte
                     options = GameOption.Palette.allCases.map({ $0.optionForGambatte })
                     
-                } else if firstGame.defaultCore == 1 {
-                    //mGBA
+                } else if firstGame.defaultCore == 1 || firstGame.defaultCore == 4 {
+                    //mGBA. The core essence of pokedaisy is also the use of mGBA.
                     options = GameOption.Palette.allCases.map({ $0.optionForMGBA })
                     
                 } else if firstGame.defaultCore == 2 {
@@ -1354,6 +1697,12 @@ extension GameOption {
             }
         } else if self == .airPlayScaling {
             options = GameOption.AirPlayScaling.allCases.map({ $0.title })
+        } else if self == .tvScaling {
+            options = GameOption.AirPlayScaling.allCases.map({ $0.title })
+            detail = R.string.localizable.tvScalingDetail()
+        } else if self == .tvLayout {
+            options = GameOption.AirPlayLayout.allCases.map({ $0.title })
+            detail = R.string.localizable.tvLayoutDetail()
         } else if self == .airPlayLayout {
             options = GameOption.AirPlayLayout.allCases.map({ $0.title })
             detail = R.string.localizable.airPlayLayoutTips()
@@ -1497,7 +1846,7 @@ extension GameOption {
                                             SpecialCoreOption.gambatte_gb_colorization.rawValue: palette == .None ? "disabled" : "internal",
                                             SpecialCoreOption.gambatte_gb_internal_palette.rawValue: palette.optionForGambatte
                                         ], flush: false)
-                                    } else if firstGame.defaultCore == 1 {
+                                    } else if firstGame.defaultCore == 1 || firstGame.defaultCore == 4 {
                                         //mGBA
                                         LibretroCore.sharedInstance().updateRunningCoreConfigs([
                                             SpecialCoreOption.mgba_gb_colors.rawValue: palette.optionForMGBA
@@ -1560,6 +1909,34 @@ extension GameOption {
                         UIView.makeToast(message: R.string.localizable.airPlayLayout() + ": " + Settings.defalut.airPlayLayout.title)
                     }
                     hideSheetInGaming()
+                    resumeEmulationIfNeed()
+                    
+                } else if self == .tvScaling, let scaling = GameOption.AirPlayScaling(rawValue: index) {
+                    games.forEach {
+                        if $0.tvScaling != scaling {
+                            $0.updateExtra(key: ExtraKey.tvScaling.rawValue, value: index)
+                        }
+                    }
+                    // Saved either way. The picture only moves while Hide Skin is on.
+                    if PlayViewController.isGaming, firstGame.tvHideSkin {
+                        PlayViewController.updateTVScaling()
+                        UIView.makeToast(message: R.string.localizable.tvScaling() + ": " + scaling.title)
+                        hideSheetInGaming()
+                    }
+                    resumeEmulationIfNeed()
+                    
+                } else if self == .tvLayout, let layout = GameOption.AirPlayLayout(rawValue: index) {
+                    games.forEach {
+                        if $0.tvLayout != layout {
+                            $0.updateExtra(key: ExtraKey.tvLayout.rawValue, value: index)
+                        }
+                    }
+                    // Saved either way. The two screens only move while Hide Skin is on.
+                    if PlayViewController.isGaming, firstGame.tvHideSkin {
+                        PlayViewController.updateTVLayout()
+                        UIView.makeToast(message: R.string.localizable.tvLayout() + ": " + layout.title)
+                        hideSheetInGaming()
+                    }
                     resumeEmulationIfNeed()
                     
                 } else if self == .screenScaling {
@@ -1790,6 +2167,8 @@ extension GameOption {
             tips = R.string.localizable.dcSaveTips()
         } else if games.contains(where: { $0.gameType == .doom }) {
             tips = R.string.localizable.doomSaveTips()
+        } else if games.contains(where: { $0.gameType == .ps2 }) {
+            tips = R.string.localizable.ps2SaveTips()
         }
         if let tips {
             UIView.makeAlert(title: R.string.localizable.focusShortcutsTips(),

@@ -73,6 +73,12 @@ enum ExtraKey: String {
     case landscapeShaderToy
     case landscapeBackgroundMusic
     case landscapeSoundEffects
+    /// Sound pack for the RetroAchievements game-summary cue. Empty string turns it off.
+    case achievementsInfoSound
+    /// Sound pack for a single achievement unlock. Empty string turns it off.
+    case achievementsUnlockSound
+    /// Sound pack for a leaderboard submission. Empty string turns it off.
+    case achievementsSubmitSound
     case gameMetadata
     case hasQueryMetadata
     case hideGameRating
@@ -109,4 +115,21 @@ enum ExtraKey: String {
     case rommServiceId
     /// Play-time milliseconds already pushed to RomM; only the local delta is sent next time.
     case rommPlayDurationPushed
+    /// `GameOption.DualScreenSize` raw value. Missing means medium.
+    case dualScreenSize
+    /// `GameOption.DualScreenCorner` raw value. Missing means bottom right.
+    case dualScreenPosition
+    /// tvOS only. Hides the controller skin while playing this game.
+    case tvHideSkin
+    /// tvOS only. `GameOption.AirPlayScaling` raw value used when `tvHideSkin` is on. Missing means core provided.
+    case tvScaling
+    /// tvOS only. `GameOption.AirPlayLayout` raw value for NDS and 3DS when `tvHideSkin` is on. Missing means embedded bottom right.
+    case tvLayout
+    case playOnWatch
+    //Used to mark whether a PS2 game was imported from ARMSX2
+    case isExternalPS2
+    /// Title ID of an installed PS Vita app.
+    case psvTitleID
+    /// When true, touches on the PSV game picture go to the rear touchpad.
+    case psvEnableRearTouch
 }

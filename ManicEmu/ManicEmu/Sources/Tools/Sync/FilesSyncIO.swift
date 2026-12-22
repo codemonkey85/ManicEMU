@@ -9,13 +9,152 @@
 import Foundation
 import SwiftCloudDrive
 
-/// One pass over the Drive tree. `notDownloaded` matters because placeholders report a
-/// misleading on-disk size, which would otherwise look like a conflict.
-struct FilesSyncCloudListing {
-    var files: [String: FilesSyncFingerprint] = [:]
-    var notDownloaded: Set<String> = []
+/// Opens the shared iCloud Drive container off the main thread.
+/// A nil identity token is not treated as signed-out until the container URL has been requested once.
+enum FilesSyncUbiquity {
+    /// Same container both apps entitle, and the same document scope iOS declares.
+    static let containerIdentifier = "iCloud.com.aoshuang.manicemu"
+
+    private static let lock = NSLock()
+    private static var waiters: [CheckedContinuation<Bool, Never>] = []
+    private static var probing = false
+    /// One daemon call serves a burst of transfers. Failures are cached too, so a signed-out
+    /// account does not repeat the lookup for every file.
+    private static var cached: (ready: Bool, until: TimeInterval)?
+
+    /// Safe to call from the main thread. The daemon request always runs in the background.
+    static func prepareContainer() async -> Bool {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            let now = Date().timeIntervalSince1970
+            if let cached, now < cached.until {
+                let ready = cached.ready
+                lock.unlock()
+                continuation.resume(returning: ready)
+                return
+            }
+            waiters.append(continuation)
+            let startProbe = !probing
+            probing = true
+            lock.unlock()
+            guard startProbe else { return }
+            DispatchQueue.global(qos: .utility).async {
+                let ready = probeContainer()
+                lock.lock()
+                cached = (ready, Date().timeIntervalSince1970 + 2)
+                probing = false
+                let pending = waiters
+                waiters.removeAll()
+                lock.unlock()
+                pending.forEach { $0.resume(returning: ready) }
+            }
+        }
+    }
+
+    /// One request. Repeating it does not make a missing container appear, and sleeping here
+    /// stalls every transfer that is waiting on the result.
+    private static func probeContainer() -> Bool {
+#if !SIDE_LOAD
+        let url = FileManager.default.url(forUbiquityContainerIdentifier: containerIdentifier)
+        let token = FileManager.default.ubiquityIdentityToken != nil
+        Log.debug("[iCloud Sync] ubiquity container url=\(url?.path ?? "nil") token=\(token)")
+        return url != nil
+#else
+        return false
+#endif
+    }
 }
 
+/// Legacy iCloud Drive `Documents` data written before 2.1.0. Read-only on iOS until the
+/// user deletes it from settings; tvOS never had it.
+enum FilesSyncLegacyDrive {
+    private static let retiredKey = "FilesSyncLegacyDriveRetired"
+    
+    /// The user deleted the Drive copy on this device, so the bridge stays off.
+    static var isRetired: Bool {
+        UserDefaults.standard.bool(forKey: retiredKey)
+    }
+    
+    /// Whether the read-only bridge may run. The Drive inventory decides whether there is
+    /// anything to import.
+    static var isActive: Bool {
+#if !SIDE_LOAD && !os(tvOS)
+        return !isRetired
+#else
+        return false
+#endif
+    }
+    
+    static func markRetired() {
+        UserDefaults.standard.set(true, forKey: retiredKey)
+    }
+    
+    /// Called when Drive shows legacy data again, e.g. an old device refilled it after a delete.
+    static func clearRetired() {
+        UserDefaults.standard.removeObject(forKey: retiredKey)
+    }
+    
+    /// Blocks on the iCloud daemon; call off the main thread.
+    static func documentsURL() -> URL? {
+#if !SIDE_LOAD
+        FileManager.default.url(forUbiquityContainerIdentifier: FilesSyncUbiquity.containerIdentifier)?
+            .appendingPathComponent("Documents", isDirectory: true)
+#else
+        nil
+#endif
+    }
+    
+    /// Logical bytes under Drive `Documents`, including files not downloaded to this device.
+    /// Blocks; call off the main thread.
+    static func documentsSize() -> Int64 {
+        guard let root = documentsURL(), FileManager.default.fileExists(atPath: root.path) else { return 0 }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .totalFileSizeKey]
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: []) else { return 0 }
+        var total: Int64 = 0
+        for case let item as URL in enumerator {
+            guard let values = try? item.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isRegularFile == true {
+                total += Int64(values.totalFileSize ?? values.fileSize ?? 0)
+            } else if item.pathExtension == "icloud", let size = placeholderSize(item) {
+                // Evicted items show up as `.name.icloud` stubs that carry the real size.
+                total += size
+            }
+        }
+        return total
+    }
+    
+    /// Removes Drive `Documents` with a coordinated delete so iCloud propagates it.
+    /// Blocks; call off the main thread.
+    static func deleteDocuments() throws {
+        guard let root = documentsURL(), FileManager.default.fileExists(atPath: root.path) else {
+            markRetired()
+            return
+        }
+        var coordinatorError: NSError?
+        var deleteError: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: root, options: .forDeleting, error: &coordinatorError) { url in
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                // The accessor closure types the caught error as `any Error`, which cannot be
+                // assigned straight to an `Error` stored outside it.
+                deleteError = error as NSError
+            }
+        }
+        if let coordinatorError { throw coordinatorError }
+        if let deleteError { throw deleteError }
+        markRetired()
+        Log.debug("[iCloud Sync] legacy Drive Documents deleted")
+    }
+    
+    private static func placeholderSize(_ url: URL) -> Int64? {
+        guard let dict = NSDictionary(contentsOf: url),
+              let size = dict["NSURLFileSizeKey"] as? NSNumber else { return nil }
+        return size.int64Value
+    }
+}
+
+/// Read-only access to legacy iCloud Drive files, plus local file helpers shared by the engine.
 final class FilesSyncIO {
     /// A drain transfers a batch concurrently, so every access goes through `stateLock`.
     private let stateLock = NSLock()
@@ -37,11 +176,6 @@ final class FilesSyncIO {
         return (try? await cloudDrive.fileExists(at: RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relativePath)))) ?? false
     }
     
-    func directoryExists(relativePath: String) async -> Bool {
-        guard let cloudDrive = try? await resolvedDrive() else { return false }
-        return (try? await cloudDrive.directoryExists(at: RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relativePath)))) ?? false
-    }
-    
     enum FilesSyncIOError: Swift.Error {
         case missingLocal
         case notSignedIn
@@ -54,98 +188,19 @@ final class FilesSyncIO {
         }
     }
     
-    func upload(localURL: URL, relativePath: String) async throws {
-        guard FileManager.default.fileExists(atPath: localURL.path) else {
-            throw FilesSyncIOError.missingLocal
-        }
-        let startedAt = Date()
-        Log.debug("[iCloud Sync] Upload begin \(relativePath) main=\(Thread.isMainThread) bytes=\(localFileSize(localURL))")
-        let drive = try await resolvedDrive()
-        let parentRelative = (relativePath as NSString).deletingLastPathComponent
-        if !parentRelative.isEmpty, parentRelative != "." {
-            let parent = RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: parentRelative))
-            if !(try await drive.directoryExists(at: parent)) {
-                Log.debug("[iCloud Sync] Create cloud directory \(parentRelative)")
-                try await drive.createDirectory(at: parent)
-            }
-        }
-        let cloudPath = RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relativePath))
-        if (try? await drive.fileExists(at: cloudPath)) == true {
-            Log.debug("[iCloud Sync] Replace existing cloud file \(relativePath)")
-            try await replaceCloudFile(drive: drive, from: localURL, at: cloudPath)
-        } else {
-            do {
-                try await drive.upload(from: localURL, to: cloudPath)
-            } catch {
-                if (try? await drive.fileExists(at: cloudPath)) == true {
-                    Log.debug("[iCloud Sync] Upload collided, replacing \(relativePath)")
-                    try await replaceCloudFile(drive: drive, from: localURL, at: cloudPath)
-                } else {
-                    throw error
-                }
-            }
-        }
-        Log.debug("[iCloud Sync] Upload end \(relativePath) elapsed=\(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s")
-    }
-    
+    /// Copies one legacy Drive file over the local one.
     func download(relativePath: String, localURL: URL) async throws {
         let startedAt = Date()
-        Log.debug("[iCloud Sync] Download begin \(relativePath) main=\(Thread.isMainThread)")
+        Log.debug("[iCloud Sync] Drive download begin \(relativePath) main=\(Thread.isMainThread)")
         let drive = try await resolvedDrive()
         let cloudPath = RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relativePath))
-        // Nothing materializes files for us any more, so pull this one before copying it out.
+        // Nothing materializes files for us, so pull this one before copying it out.
         try await drive.ensureDownloaded(at: cloudPath)
-        let tempURL = URL(fileURLWithPath: R.Path.Temp.appendingPathComponent(UUID().uuidString + "-" + localURL.lastPathComponent))
+        let tempURL = FilesSyncStaging.makeURL(suffix: localURL.lastPathComponent)
         try await drive.download(from: cloudPath, toURL: tempURL)
         try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try coordinateLocalReplace(from: tempURL, to: localURL)
-        Log.debug("[iCloud Sync] Download end \(relativePath) elapsed=\(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s")
-    }
-    
-    func removeFile(relativePath: String) async throws {
-        Log.debug("[iCloud Sync] Remove cloud file \(relativePath)")
-        let drive = try await resolvedDrive()
-        try await drive.removeFile(at: RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relativePath)))
-    }
-    
-    func removeDirectory(relativePath: String) async throws {
-        Log.debug("[iCloud Sync] Remove cloud directory \(relativePath)")
-        let drive = try await resolvedDrive()
-        try await drive.removeDirectory(at: RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relativePath)))
-    }
-    
-    func removeCloudItem(relativePath: String, isDirectory: Bool) async throws {
-        let drive = try await resolvedDrive()
-        let cloudPath = RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relativePath))
-        let fileExists = (try? await drive.fileExists(at: cloudPath)) ?? false
-        let directoryExists = (try? await drive.directoryExists(at: cloudPath)) ?? false
-        guard fileExists || directoryExists else { return }
-        do {
-            if isDirectory || (directoryExists && !fileExists) {
-                try await drive.removeDirectory(at: cloudPath)
-            } else {
-                try await drive.removeFile(at: cloudPath)
-            }
-        } catch {
-            let stillFile = (try? await drive.fileExists(at: cloudPath)) ?? false
-            let stillDirectory = (try? await drive.directoryExists(at: cloudPath)) ?? false
-            if stillFile || stillDirectory {
-                throw error
-            }
-            Log.debug("[iCloud Sync] Cloud item already gone \(relativePath)")
-        }
-    }
-    
-    func listCloudFiles() async -> FilesSyncCloudListing? {
-        let startedAt = Date()
-        guard let drive = try? await resolvedDrive() else {
-            Log.debug("[iCloud Sync] listCloudFiles skipped: CloudDrive unavailable")
-            return nil
-        }
-        var listing = FilesSyncCloudListing()
-        await collectCloudFiles(at: RootRelativePath(path: "Documents"), drive: drive, into: &listing)
-        Log.debug("[iCloud Sync] listCloudFiles count=\(listing.files.count) notDownloaded=\(listing.notDownloaded.count) elapsed=\(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s main=\(Thread.isMainThread)")
-        return listing
+        try Self.coordinateLocalReplace(from: tempURL, to: localURL)
+        Log.debug("[iCloud Sync] Drive download end \(relativePath) elapsed=\(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s")
     }
     
     private func resolvedDrive() async throws -> CloudDrive {
@@ -159,14 +214,21 @@ final class FilesSyncIO {
             }
             return (cloudDrive, false)
         }
-        if needsAccountCheck, FileManager.default.ubiquityIdentityToken == nil {
-            resetSession()
-            throw FilesSyncIOError.notSignedIn
+        if needsAccountCheck {
+            // The identity token is not consulted here: tvOS only fills it in after the
+            // container URL is requested, and that request is what `prepareContainer` does.
+            let available = await FilesSyncUbiquity.prepareContainer()
+            if !available {
+                resetSession()
+                throw FilesSyncIOError.notSignedIn
+            }
         }
         if let cached { return cached }
+#if !SIDE_LOAD
         Log.debug("[iCloud Sync] CloudDrive init begin main=\(Thread.isMainThread)")
         let startedAt = Date()
-        let drive = try await CloudDrive(options: Self.driveOptions)
+        let drive = try await CloudDrive(ubiquityContainerIdentifier: FilesSyncUbiquity.containerIdentifier,
+                                          options: Self.driveOptions)
         Log.debug("[iCloud Sync] CloudDrive init end elapsed=\(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s")
         // Another task may have won the race; keep its instance so only one file monitor lives.
         return withStateLock { () -> CloudDrive in
@@ -174,43 +236,15 @@ final class FilesSyncIO {
             cloudDrive = drive
             return drive
         }
+#else
+        throw FilesSyncIOError.notSignedIn
+#endif
     }
     
     private func withStateLock<T>(_ body: () -> T) -> T {
         stateLock.lock()
         defer { stateLock.unlock() }
         return body()
-    }
-    
-    private func collectCloudFiles(at path: RootRelativePath,
-                                   drive: CloudDrive,
-                                   into listing: inout FilesSyncCloudListing) async {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .contentModificationDateKey,
-                                      .fileSizeKey, .totalFileSizeKey, .ubiquitousItemDownloadingStatusKey]
-        guard let items = try? await drive.contentsOfDirectory(at: path, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
-            return
-        }
-        for item in items {
-            guard let values = try? item.resourceValues(forKeys: Set(keys)),
-                  let relative = FilesSyncPolicy.documentsRelativePath(from: item) else { continue }
-            if FilesSyncPolicy.shouldNeverSync(relativePath: relative) {
-                continue
-            }
-            if values.isDirectory == true {
-                await collectCloudFiles(at: RootRelativePath(path: FilesSyncPolicy.cloudRootPath(relativePath: relative)), drive: drive, into: &listing)
-            } else if values.isRegularFile == true {
-                // A placeholder's fileSize is its on-disk stub, not the real payload. Using it
-                // would look like a size conflict and trigger a pointless transfer.
-                let isPlaceholder = values.ubiquitousItemDownloadingStatus == .notDownloaded
-                if isPlaceholder {
-                    listing.notDownloaded.insert(relative)
-                }
-                let logical = values.totalFileSize ?? values.fileSize ?? 0
-                let size = Int64(isPlaceholder ? logical : (values.fileSize ?? logical))
-                let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-                listing.files[relative] = FilesSyncFingerprint(size: size, mtime: mtime, hash: nil)
-            }
-        }
     }
     
     enum EnumerationMode {
@@ -253,36 +287,9 @@ final class FilesSyncIO {
         return result
     }
     
-    private func localFileSize(_ url: URL) -> Int64 {
-        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
-    }
-    
-    private func ubiquityURL(relativePath: String) -> URL? {
-        FileManager.default.url(forUbiquityContainerIdentifier: nil)?
-            .appendingPathComponent("Documents", isDirectory: true)
-            .appendingPathComponent(relativePath)
-    }
-    
-    private func replaceCloudFile(drive: CloudDrive, from localURL: URL, at cloudPath: RootRelativePath) async throws {
-        let staging = URL(fileURLWithPath: R.Path.Temp).appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: localURL, to: staging)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        try await drive.updateFile(at: cloudPath) { destURL in
-            if FileManager.default.fileExists(atPath: destURL.path) {
-                do {
-                    _ = try FileManager.default.replaceItemAt(destURL, withItemAt: staging)
-                } catch {
-                    try FileManager.default.removeItem(at: destURL)
-                    try FileManager.default.copyItem(at: staging, to: destURL)
-                }
-            } else {
-                try FileManager.default.copyItem(at: staging, to: destURL)
-            }
-        }
-    }
-    
-    private func coordinateLocalReplace(from tempURL: URL, to localURL: URL) throws {
+    /// Atomically swaps a fully written temp file into Documents, coordinated with
+    /// other writers such as the Files app.
+    static func coordinateLocalReplace(from tempURL: URL, to localURL: URL) throws {
         var coordinatorError: NSError?
         var replaceError: NSError?
         NSFileCoordinator().coordinate(writingItemAt: localURL, options: .forReplacing, error: &coordinatorError) { url in

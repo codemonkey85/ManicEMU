@@ -341,6 +341,7 @@ class GameListLandscapeView: BaseView {
         
         
         functionStack.addArrangedSubviews([historyButton, themeButton, importButton, settingsButton])
+        importButton.isHidden = !HomeTabBar.allowsImport
         functionStack.axis = .horizontal
         functionStack.spacing = R.Size.ContentSpaceSmall
         navigationView.addSubview(functionStack)
@@ -596,10 +597,13 @@ class GameListLandscapeView: BaseView {
         }
         
         displaySections = sectionTypes.compactMap { type in
-            let games = sortGames(grouped[type] ?? []).filter(matchesSearch)
+            let games = (isCarouselEnabled ? (grouped[type] ?? []) : sortGames(grouped[type] ?? []) ).filter(matchesSearch)
             return games.isEmpty ? nil : (type, games)
         }
         displayGames = displaySections.flatMap { $0.games }
+        if isCarouselEnabled {
+            displayGames = sortGames(displayGames)
+        }
     }
     
     private func reloadAll(keepFocus: Bool) {
@@ -1423,7 +1427,7 @@ class GameListLandscapeView: BaseView {
             let hideTitle = R.Style.GamesHideTitle
             
             var column: CGFloat
-            if UIDevice.isPad {
+            if UIDevice.isPad || UIDevice.isTV {
                 column = UIDevice.isPadMini ? 5 : 6
             } else {
                 column = UIDevice.isStandardPhone ? 4 : 5
@@ -1736,7 +1740,7 @@ class GameListLandscapeView: BaseView {
 extension GameListLandscapeView: UICollectionViewDataSource {
     ///轮播cell的封面尺寸 底部为聚焦信息面板预留空间
     private var carouselCoverHeight: CGFloat {
-        if #available(iOS 27.1, *), DuoTabletopKit.isTabletopMode {
+        if #available(iOS 27.1, tvOS 27.1, *), DuoTabletopKit.isTabletopMode {
             return 152
         }
         if UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen {
@@ -1750,7 +1754,7 @@ extension GameListLandscapeView: UICollectionViewDataSource {
     private func sizedCard(ratio: CGFloat) -> CGSize {
         let coverHeight = carouselCoverHeight
         var coverWidth = coverHeight * ratio
-        let maxWidth = max(bounds.width * 0.4, 100)
+        let maxWidth = max(bounds.width * 0.4, sizeScaled(100))
         coverWidth = min(coverWidth, maxWidth)
         return CGSize(width: coverWidth, height: coverHeight)
     }
@@ -1819,6 +1823,7 @@ extension GameListLandscapeView: UICollectionViewDataSource {
                        allowsFold: false)
         header.backgroundColor = .clear
         header.didTapGameCount = nil
+        header.gamesCountButton.isFocusable = false
         header.didTapPlatform = {
             if entry.gameType != .unknown {
                 ASWebView.show(url: R.URLs.History(gameType: entry.gameType))
@@ -1844,6 +1849,7 @@ extension GameListLandscapeView: UICollectionViewDelegate {
         guard isCarouselCollectionView(collectionView) else { return }
         if showsEmptyCard {
             UIDevice.generateHaptic()
+            guard HomeTabBar.allowsImport else { return }
             NotificationCenter.default.post(name: R.NotificationName.HomeSelectionChange, object: HomeTabBar.BarSelection.imports)
             return
         }

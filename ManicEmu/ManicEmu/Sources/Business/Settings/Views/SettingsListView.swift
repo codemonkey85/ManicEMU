@@ -9,7 +9,9 @@
 
 import UIKit
 import RealmSwift
+#if os(iOS)
 import MessageUI
+#endif
 
 class SettingsListView: BaseView {
     enum SectionIndex: Int, CaseIterable {
@@ -39,6 +41,7 @@ class SettingsListView: BaseView {
     private var membershipNotification: Any? = nil
     private var iCloudDriveSyncChangeNotification: Any? = nil
     private var iCloudEnableChangeNotification: Any? = nil
+    private var libraryMergeNotification: Any? = nil
     
     var didTapDetailView: ((UIView)->Void)? = nil
     
@@ -60,6 +63,48 @@ class SettingsListView: BaseView {
             }
         }
         
+        #if os(tvOS)
+        // Apple TV hides haptics, AirPlay, JIT, mail and sharing. Web pages open as QR codes.
+        for section in SectionIndex.allCases {
+            switch section {
+            case .general:
+                datas[section] = [.init(type: .appearance),
+                                  .init(type: .theme),
+                                  .init(type: .quickGame),
+                                  .init(type: .autoSaveState),
+                                  .init(type: .skin),
+                                  .init(type: .coverScraping)]
+            case .advance:
+                var advance: [SettingItem] = [.init(type: .tvMode), .init(type: .tvDocuments)]
+                // Transfer is the host's library. Syncing it would publish that snapshot and pull this Apple TV's cloud library in.
+#if !SIDE_LOAD
+                if TVStorage.shared.currentMode == .local {
+                    advance.append(.init(type: .iCloud))
+                }
+#endif
+                advance.append(contentsOf: [.init(type: .fullScreenWhenConnectController),
+                                            .init(type: .bios),
+                                            .init(type: .onlinePlay),
+                                            .init(type: .rumble),
+                                            .init(type: .retro),
+                                            .init(type: .shaders),
+                                            .init(type: .globalCoreSwitch)])
+                datas[section] = advance
+            case .support:
+                datas[section] = [.init(type: .FAQ)]
+            case .others:
+                datas[section] = [.init(type: .about),
+                                  .init(type: .clearCache),
+                                  .init(type: .resetTips),
+                                  .init(type: .language),
+                                  .init(type: .userAgreement),
+                                  .init(type: .privacyPolicy)]
+            default:
+                datas[section] = []
+            }
+        }
+        return datas
+        #else
         for section in SectionIndex.allCases {
             if section == .top || section == .bottom || section == .moreFromManic {
                 datas[section] = []
@@ -75,6 +120,7 @@ class SettingsListView: BaseView {
             } else if section == .advance {
 #if SIDE_LOAD
                 datas[section] = [.init(type: .airPlay),
+                                  .init(type: .appleTV),
                                   .init(type: .fullScreenWhenConnectController),
                                   .init(type: .bios),
                                   .init(type: .respectSilentMode),
@@ -90,6 +136,7 @@ class SettingsListView: BaseView {
 #else
                 datas[section] = [.init(type: .airPlay),
                                   .init(type: .iCloud),
+                                  .init(type: .appleTV),
                                   .init(type: .fullScreenWhenConnectController),
                                   .init(type: .bios),
                                   .init(type: .respectSilentMode),
@@ -122,6 +169,7 @@ class SettingsListView: BaseView {
             }
         }
         return datas
+        #endif
     }()
     
     override init(frame: CGRect) {
@@ -152,6 +200,13 @@ class SettingsListView: BaseView {
         iCloudEnableChangeNotification = NotificationCenter.default.addObserver(forName: R.NotificationName.iCloudEnableChange, object: nil, queue: .main) { [weak self] _ in
             self?.reloadCell(for: .init(type: .iCloud))
         }
+        
+        #if os(tvOS)
+        // The list is built once. A later host snapshot updates the live Realm object, so rebuild the rows.
+        libraryMergeNotification = NotificationCenter.default.addObserver(forName: ManicTransferProtocol.libraryDidMerge, object: nil, queue: .main) { [weak self] _ in
+            self?.reloadData()
+        }
+        #endif
     }
     
     @MainActor required init?(coder: NSCoder) {
@@ -168,9 +223,15 @@ class SettingsListView: BaseView {
         if let iCloudEnableChangeNotification {
             NotificationCenter.default.removeObserver(iCloudEnableChangeNotification)
         }
+        if let libraryMergeNotification {
+            NotificationCenter.default.removeObserver(libraryMergeNotification)
+        }
     }
     
     private func getNavigation() -> ASListPage.Navigation? {
+        if UIDevice.isTV {
+            return nil
+        }
         if (UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen), preferredLayoutStyle == .landscape {
             return nil
         }
@@ -189,9 +250,14 @@ class SettingsListView: BaseView {
             case .top:
                 sections.append(ASListPage.Section(cells: [.custom(topView)],
                                                    decoration: .init(enable: false),
-                                                   itemLayout: .fixedHeight(((UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen) && preferredLayoutStyle == .landscape) ? 165 : 301)))
+                                                   itemLayout: .fixedHeight(((UIDevice.isPhone && !UIDevice.isPhoneDuoInnerFullScreen) && preferredLayoutStyle == .landscape) ? sizeScaled(165.0) : sizeScaled(301.0))))
                 
             case .general, .advance, .support, .others:
+                if settingItems.isEmpty {
+                    // Keep the slot so section indexes still match SectionIndex.
+                    sections.append(ASListPage.Section(cells: [], decoration: .init(enable: false)))
+                    continue
+                }
                 var header: ASListPage.Supplementary? = nil
                 if !sectionIndex.title.isEmpty {
                     header = .defaultHeader(title: sectionIndex.title)
@@ -200,16 +266,20 @@ class SettingsListView: BaseView {
                 sections.append(section)
                 
             case .moreFromManic:
+                #if os(tvOS)
+                sections.append(ASListPage.Section(cells: [], decoration: .init(enable: false)))
+                #else
                 let promo = SettingsBitBopPromoView()
                 sections.append(ASListPage.Section(cells: [.custom(promo)],
                                                    header: .defaultHeader(title: sectionIndex.title),
                                                    decoration: .init(enable: false),
                                                    itemLayout: .fixedHeight(100)))
+                #endif
                 
             case .bottom:
-                var cellHeight = 479.0
+                var cellHeight = sizeScaled(479.0)
 #if SIDE_LOAD
-                cellHeight += 76
+                cellHeight += sizeScaled(76)
 #endif
                 sections.append(ASListPage.Section(cells: [ASListPage.Cell.custom(bottomView)],
                                                    decoration: .init(enable: false),
@@ -317,6 +387,7 @@ class SettingsListView: BaseView {
                             }
                             
                         case .feedback:
+#if !os(tvOS)
                             if MFMailComposeViewController.canSendMail() {
                                 let mailController = MFMailComposeViewController()
                                 mailController.setToRecipients([R.Strings.SupportEmail])
@@ -325,9 +396,13 @@ class SettingsListView: BaseView {
                             } else {
                                 UIView.makeToast(message: R.string.localizable.noEmailSetting())
                             }
+#endif
                             
                         case .shareApp:
+#if !os(tvOS)
                             ShareManager.shareApp(senderForIpad: UIDevice.isPad ? self : nil, in: hostingWindowScene)
+#endif
+                            break
                             
                         case .qq:
                             UIApplication.shared.open(R.URLs.JoinQQ)
@@ -375,11 +450,13 @@ class SettingsListView: BaseView {
                             }
                             
                         case .triggerPro:
+#if !os(tvOS)
                             if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(TriggerProManageView(showClose: false))
                             } else {
                                 TriggerProManageView.show()
                             }
+#endif
                             
                         case .skin:
                             if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
@@ -398,11 +475,32 @@ class SettingsListView: BaseView {
 #endif
                             
                         case .jit:
+#if !os(tvOS)
                             if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
                                 didTapDetailView?(JITSettingView(showClose: false))
                             } else {
                                 JITSettingView.show()
                             }
+#endif
+                            break
+                        
+                        case .tvMode:
+                            #if os(tvOS)
+                            TVSceneDelegate.requestModeSwitch()
+                            #endif
+                            break
+                            
+                        case .tvDocuments:
+                            #if os(tvOS)
+                            TVDocumentsManager.present()
+                            #endif
+                            break
+                            
+                        case .appleTV:
+                            #if !os(tvOS)
+                            TVHostView.show()
+                            #endif
+                            break
                             
                         case .shaders:
                             if isWindowHasEnoughSpaceforIpadMultiColumnLayout {
@@ -503,6 +601,7 @@ extension SettingsListView: ViewTransition {
     }
 }
 
+#if !os(tvOS)
 extension SettingsListView: MFMailComposeViewControllerDelegate {
     func mailComposeController(_ controller: MFMailComposeViewController, didFinishWith result: MFMailComposeResult, error: (any Error)?) {
         switch result {
@@ -521,6 +620,7 @@ extension SettingsListView: MFMailComposeViewControllerDelegate {
         
     }
 }
+#endif
 
 /// Settings promo for BitBop. Layout follows the Settings-BitBop card: 100pt, 20pt corners, logo on the right.
 private final class SettingsBitBopPromoView: BaseView {
@@ -528,6 +628,8 @@ private final class SettingsBitBopPromoView: BaseView {
         super.init(frame: frame)
         layer.cornerRadius = R.Size.CornerRadiusLarge
         clipsToBounds = true
+        isFocusable = true
+        focusEffectStyle = .roundCorner
         
         let backgroundView = UIImageView(image: R.image.bitbop_bg())
         backgroundView.contentMode = .scaleAspectFill

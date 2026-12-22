@@ -26,8 +26,12 @@ struct FilesSyncROMExclusion {
     /// The path belongs to a game's ROM payload rather than to small app data.
     func isROM(_ relativePath: String) -> Bool {
         if FilesSyncPolicy.isROMContentTree(relativePath: relativePath) { return true }
-        if FilesSyncPolicy.isInstalled3DSContent(relativePath: relativePath) { return true }
         return Self.matches(relativePath, files: romFiles, prefixes: romPrefixes)
+    }
+    
+    /// The path is a ROM of a game that is still in the library (not deleted).
+    func belongsToLiveGame(_ relativePath: String) -> Bool {
+        Self.matches(relativePath, files: romFiles, prefixes: romPrefixes)
     }
     
     private static func matches(_ relativePath: String, files: Set<String>, prefixes: Set<String>) -> Bool {
@@ -46,80 +50,159 @@ struct FilesSyncROMTransferLimits {
     var wifiOnly: Bool = false
     var sizeLimit: Int64 = 0
     
-    /// ROM exceeds the configured ceiling, so it must not reach iCloud Drive.
+    /// ROM exceeds the configured ceiling, so it must not reach iCloud.
     func exceedsSize(_ bytes: Int64) -> Bool {
         sizeLimit > 0 && bytes > sizeLimit
     }
 }
 
 enum FilesSyncPolicy {
-    private static let neverSyncPrefixes = [
-        "wpkdata",
-        "SYSTEM/CACHE",
-        ".manic-sync",
-        "cream_assets",
-        "IceCream",
-        "IceCreamAssets",
-        "cream"
+    /// How an exclusion rule matches a Documents-relative path.
+    private enum ExclusionRule {
+        /// The path itself.
+        case exact(String)
+        /// The path or anything below it.
+        case prefix(String)
+        /// The last path component ends with this.
+        case suffix(String)
+    }
+    
+    /// Files that must never reach the cloud. Add an entry here to exclude a file or folder.
+    private static let exclusionRules: [ExclusionRule] = [
+        // Sync bookkeeping and stray Realm asset folders.
+        .prefix(".manic-sync"),
+        .prefix("cream_assets"),
+        .prefix("IceCream"),
+        .prefix("IceCreamAssets"),
+        .prefix("cream"),
+        // Web view and runtime scratch.
+        .prefix("wpkdata"),
+        .prefix("3DS/states"),
+        // Copied from the app bundle on every update; each device restores its own copy.
+        .exact("3DS/sysdata/seeddb.bin"),
+        .exact("3DS/sysdata/shared_font.bin"),
+        .exact("3DS/sysdata/shared_font_tw.bin"),
+        .exact("3DS/sysdata/shared_font_kr.bin"),
+        .exact("PPSSPP/PSP/NAND/flash0/font/jpn0.pgf"),
+        // Shipped with the EKA2L1 core.
+        .prefix("EKA2L1/compat"),
+        .prefix("EKA2L1/patch"),
+        // GPU caches and logs are device specific and rebuilt on demand.
+        .prefix("SYSTEM/CACHE"),
+        .prefix("PPSSPP/PSP/SYSTEM/CACHE"),
+        .prefix("dolphin-emu/User/Cache"),
+        .prefix("dolphin-emu/User/ShaderCache"),
+        .prefix("dolphin-emu/User/Logs"),
+        .suffix(".vkshadercache"),
+        .suffix(".vkch")
     ]
+    
+    /// Longest path a cloud record may carry; anything longer is treated as corrupt.
+    private static let maxCloudPathLength = 1024
     
     static func documentsRelativePath(from url: URL) -> String? {
         documentsRelativePath(from: url.path)
     }
     
+    /// Roots that belong to the tvOS runtime layout, not to the iOS Documents tree.
+    private static let misrootedPrefixes = ["Runtime", "Caches", "Modes", "Library", "Shared"]
+    
     static func documentsRelativePath(from path: String) -> String? {
-        let document = R.Path.Document
-        if path.hasPrefix(document) {
-            var relative = String(path.dropFirst(document.count))
-            if relative.hasPrefix("/") {
-                relative.removeFirst()
+        let standardized = (path as NSString).standardizingPath
+        let document = (R.Path.Document as NSString).standardizingPath
+        let relative: String
+        let prefix = document + "/"
+        if standardized == document {
+            return nil
+        } else if standardized.hasPrefix(prefix) {
+            relative = String(standardized.dropFirst(prefix.count))
+        } else if let range = standardized.range(of: "/Documents/") {
+            // Ubiquity container URLs are not under the local Documents root. The container's
+            // Documents folder is still the same relative tree iOS uploads.
+            relative = String(standardized[range.upperBound...])
+        } else {
+            return nil
+        }
+        guard !relative.isEmpty, !isMisrooted(relative) else {
+            if !relative.isEmpty {
+                Log.debug("[iCloud Sync] rejected mis-rooted relative path: \(relative)")
             }
-            return relative.isEmpty ? nil : relative
+            return nil
         }
-        if let range = path.range(of: "/Documents/") {
-            return String(path[range.upperBound...])
-        }
-        return nil
+        return relative
     }
     
-    static func localURL(relativePath: String) -> URL {
-        URL(fileURLWithPath: R.Path.Document.appendingPathComponent(relativePath))
-    }
-    
-    static func cloudRootPath(relativePath: String) -> String {
-        "Documents/\(relativePath)"
-    }
-    
-    static func shouldNeverSync(relativePath: String) -> Bool {
-        let last = (relativePath as NSString).lastPathComponent
-        if last.hasPrefix(".") {
-            return true
-        }
-        for prefix in neverSyncPrefixes {
-            if relativePath == prefix || relativePath.hasPrefix(prefix + "/") {
+    /// A tvOS runtime prefix must not become a cloud path. iOS would never see that tree.
+    private static func isMisrooted(_ relative: String) -> Bool {
+        for root in misrootedPrefixes {
+            if relative == root || relative.hasPrefix(root + "/") {
                 return true
             }
         }
         return false
     }
     
-    static func isROMContentTree(relativePath: String) -> Bool {
-        relativePath == "Datas"
-            || relativePath.hasPrefix("Datas/")
-            || relativePath == "PPSSPP/PSP/GAME"
-            || relativePath.hasPrefix("PPSSPP/PSP/GAME/")
+    static func localURL(relativePath: String) -> URL {
+        URL(fileURLWithPath: R.Path.Document.appendingPathComponent(relativePath))
     }
     
-    static func isInstalled3DSContent(relativePath: String) -> Bool {
-        relativePath.contains("/title/") && (relativePath.contains("/content/") || relativePath.hasSuffix("/content"))
+    /// Path inside the legacy iCloud Drive container.
+    static func cloudRootPath(relativePath: String) -> String {
+        "Documents/\(relativePath)"
+    }
+    
+    static func shouldNeverSync(relativePath: String) -> Bool {
+        // Hidden anywhere in the path, not only the last component.
+        if relativePath.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
+            return true
+        }
+        let last = (relativePath as NSString).lastPathComponent
+        for rule in exclusionRules {
+            switch rule {
+            case .exact(let path):
+                if relativePath == path { return true }
+            case .prefix(let prefix):
+                if relativePath == prefix || relativePath.hasPrefix(prefix + "/") { return true }
+            case .suffix(let suffix):
+                if last.hasSuffix(suffix) { return true }
+            }
+        }
+        return false
+    }
+    
+    /// Validates a path that came from a cloud record before it is turned into a local URL.
+    /// Rejects anything that could escape Documents or land somewhere we never sync.
+    static func isAcceptableCloudPath(_ relativePath: String) -> Bool {
+        guard !relativePath.isEmpty,
+              relativePath.count <= maxCloudPathLength,
+              !relativePath.hasPrefix("/"),
+              !relativePath.contains("\0"),
+              !relativePath.contains("\\") else { return false }
+        for component in relativePath.split(separator: "/", omittingEmptySubsequences: false) {
+            if component.isEmpty || component == "." || component == ".." { return false }
+        }
+        if isMisrooted(relativePath) { return false }
+        return !shouldNeverSync(relativePath: relativePath)
+    }
+    
+    /// Whether this platform pulls a cloud path at all. iOS and tvOS pull everything here.
+    /// A future watchOS target should switch this to a whitelist.
+    static func pullScopeAllows(relativePath: String) -> Bool {
+        true
+    }
+    
+    static func isROMContentTree(relativePath: String) -> Bool {
+        relativePath == "Datas" || relativePath.hasPrefix("Datas/")
     }
     
     static func isImmutableResource(relativePath: String) -> Bool {
         isROMContentTree(relativePath: relativePath) || relativePath == "BIOS" || relativePath.hasPrefix("BIOS/")
     }
     
+    /// Save-only scans skip cartridge ROMs. Installed 3DS title trees stay in the scan
+    /// because they also hold save data.
     static func shouldSkipOnSaveScan(relativePath: String) -> Bool {
-        isROMContentTree(relativePath: relativePath) || isInstalled3DSContent(relativePath: relativePath)
+        isROMContentTree(relativePath: relativePath)
     }
     
     static func configurableROMGameTypes() -> [GameType] {
@@ -131,7 +214,7 @@ enum FilesSyncPolicy {
         Database.realm.object(ofType: Settings.self, forPrimaryKey: Settings.defaultName)
     }
     
-    /// iCloud Drive file sync is on and the user can use it.
+    /// Documents file sync is on and the user can use it.
     static var isDriveSyncAvailable: Bool {
 #if SIDE_LOAD
         return false
@@ -145,6 +228,10 @@ enum FilesSyncPolicy {
         return false
 #else
         if gameType == .unknown || gameType == .notSupport { return false }
+        #if os(tvOS)
+        // Apple TV only plays `System.tvEnabled`; other platforms' ROMs stay in iCloud.
+        if !System.allGameTypes.contains(gameType) { return false }
+        #endif
         if gameType == .symbian { return true }
         let key = gameType.localizedShortName
         guard let raw = threadLocalSettings()?.getExtra(key: ExtraKey.iCloudSyncROMPlatforms.rawValue) else {
@@ -188,6 +275,10 @@ enum FilesSyncPolicy {
         return false
 #else
         if game.gameType == .unknown || game.gameType == .notSupport { return false }
+        #if os(tvOS)
+        // The iPhone may have opted this game in, but Apple TV cannot run it.
+        if !System.allGameTypes.contains(game.gameType) { return false }
+        #endif
         if game.isUrlGame { return false }
         if game.gameType == .symbian { return true }
         if game.isAzaharArticBase { return false }
@@ -244,7 +335,7 @@ enum FilesSyncPolicy {
     
     // MARK: - ROM Transfer Limits
     
-    /// Selectable ceilings for a single ROM reaching iCloud Drive. 0 means no limit.
+    /// Selectable ceilings for a single ROM reaching iCloud. 0 means no limit.
     static let romSizeLimitOptions: [Int64] = [
         100 * 1024 * 1024,
         200 * 1024 * 1024,
@@ -278,7 +369,7 @@ enum FilesSyncPolicy {
 #endif
     }
     
-    /// Largest ROM allowed to reach iCloud Drive, in bytes. 0 means no limit.
+    /// Largest ROM allowed to reach iCloud, in bytes. 0 means no limit.
     static var romSizeLimit: Int64 {
 #if SIDE_LOAD
         return 0
@@ -337,7 +428,7 @@ enum FilesSyncPolicy {
 }
 
 extension Game {
-    /// Local ROM files/directories that belong to this game for iCloud Drive include/exclude.
+    /// Local ROM files/directories that belong to this game for iCloud include/exclude.
     var iCloudROMFileURLs: [URL] {
         if isUrlGame || isAzaharArticBase || gameType == .symbian {
             return []

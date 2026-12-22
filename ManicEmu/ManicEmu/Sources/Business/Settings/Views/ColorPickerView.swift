@@ -103,7 +103,7 @@ class ColorPickerView: BaseView {
                                        titleColor: R.Color.LabelPrimary.forceStyle(.dark),
                                        titleAlignment: .center,
                                        background: R.Color.Main))
-        view.enableFocusEffects = false
+        view.focusEffectStyle = .roundCorner
         view.didTapButton = { [weak self] in
             guard let self else { return }
             if var themeColor = self.themeColor {
@@ -199,7 +199,7 @@ class ColorPickerView: BaseView {
         
         addSubview(saveButton)
         saveButton.snp.makeConstraints { make in
-            if UIDevice.isPad || (UIDevice.isPhone && proHUDLayoutStyle() == .landscape) {
+            if UIDevice.isPad || UIDevice.isTV || (UIDevice.isPhone && proHUDLayoutStyle() == .landscape) {
                 make.width.equalTo(R.Size.ButtonMaxWidth)
                 make.centerX.equalToSuperview()
             } else {

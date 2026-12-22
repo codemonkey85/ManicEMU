@@ -140,10 +140,12 @@ class MultiDiscBuilderView: BaseView {
         view.dataSource = self
         view.delegate = self
         view.isFocusable = true
+        #if !os(tvOS)
         view.dragInteractionEnabled = true
         view.dragDelegate = self
         view.dropDelegate = self
-        let bottom = (UIDevice.isPad ? (R.Size.ContentInsetBottom(window: hostingWindow) + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge) : R.Size.ContentInsetBottom(window: hostingWindow)) + R.Size.ItemHeightMedium + R.Size.ContentSpaceMedium
+        #endif
+        let bottom = (UIDevice.isPad || UIDevice.isTV ? (R.Size.ContentInsetBottom(window: hostingWindow) + R.Size.HomeTabBarSize.height + R.Size.ContentSpaceLarge) : R.Size.ContentInsetBottom(window: hostingWindow)) + R.Size.ItemHeightMedium + R.Size.ContentSpaceMedium
         view.contentInset = .insets(top: R.Size.ContentSpaceSmall,
                                     bottom: bottom)
         return view
@@ -158,7 +160,7 @@ class MultiDiscBuilderView: BaseView {
             guard let self else { return }
             self.importGame()
         }
-        view.enableFocusEffects = false
+        view.focusEffectStyle = .roundCorner
         return view
     }()
     
@@ -252,9 +254,9 @@ class MultiDiscBuilderView: BaseView {
             
             let group = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: height), subitems: [item])
             group.contentInsets = NSDirectionalEdgeInsets(top: 0,
-                                                            leading: R.Size.ContentSpaceMedium,
+                                                            leading: R.Size.ContentSpaceMedium * (UIDevice.isTV ? 2 : 1),
                                                             bottom: 0,
-                                                            trailing: R.Size.ContentSpaceMedium)
+                                                            trailing: R.Size.ContentSpaceMedium * (UIDevice.isTV ? 2 : 1))
             
             //section布局
             let section = NSCollectionLayoutSection(group: group)
@@ -408,6 +410,7 @@ extension MultiDiscBuilderView: UICollectionViewDelegate {
     }
 }
 
+#if !os(tvOS)
 extension MultiDiscBuilderView: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     func enableDragAndDrop(indexPath: IndexPath) -> Bool {
         return indexPath.section > 0 && indexPath.section < datas.count + 1
@@ -452,6 +455,7 @@ extension MultiDiscBuilderView: UICollectionViewDragDelegate, UICollectionViewDr
     }
     
 }
+#endif
 
 extension MultiDiscBuilderView: ShowableView {
     

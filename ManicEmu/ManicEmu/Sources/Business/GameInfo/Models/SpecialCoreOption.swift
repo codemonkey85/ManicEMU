@@ -126,7 +126,7 @@ enum SpecialCoreOption: String {
     case reicast_sh4clock
     //arcade
     case mame_cheats_enable
-    //isAzahar3DS
+    //Azahar3DS
     case citra_use_cpu_jit
     case citra_required_online_lle_modules
     case citra_touch_touchscreen
@@ -161,6 +161,7 @@ enum SpecialCoreOption: String {
     case prboom_rumble = "prboom-rumble"
     //dos
     case dosbox_pure_cpu_core
+    case dosbox_pure_mouse_input
     //symbian
     case eka2l1_cpu_backend
     case screen_buffer_sync
@@ -217,6 +218,12 @@ enum SpecialCoreOption: String {
     case wswan_rotate_display
     case wswan_rotate_keymap
     case wswan_mono_palette
+    
+    //pokedaisy
+    case pokedaisy_aspect
+    case pokedaisy_screen
+    case pokedaisy_custom_layout
+    case pokedaisy_companion_view
     
     
     
@@ -301,14 +308,26 @@ enum SpecialCoreOption: String {
                     .desmume_hybrid_showboth_screens,
                     .desmume_hybrid_cursor_always_smallscreen,
                 ]
+            } else if game.defaultCore == 2 {
+                return [.pokedaisy_aspect,
+                        .pokedaisy_custom_layout,
+                        .pokedaisy_companion_view]
             }
         } else if game.gameType == .gba {
             if game.defaultCore == 1 {
                 return [.vbam_gbHardware]
+            } else if game.defaultCore == 3 {
+                return [.pokedaisy_aspect,
+                        .pokedaisy_screen,
+                        .pokedaisy_custom_layout]
             }
         } else if game.gameType == .gbc {
             if game.defaultCore == 2 {
                 return [.vbam_gbHardware]
+            } else if game.defaultCore == 4 {
+                return [.pokedaisy_aspect,
+                        .pokedaisy_screen,
+                        .pokedaisy_custom_layout]
             }
         } else if game.gameType == .gb {
             if game.defaultCore == 0 {
@@ -323,6 +342,10 @@ enum SpecialCoreOption: String {
                     .vbam_gbHardware,
                     .vbam_palettes
                 ]
+            } else if game.defaultCore == 4 {
+                return [.pokedaisy_aspect,
+                        .pokedaisy_screen,
+                        .pokedaisy_custom_layout]
             }
             
         } else if game.gameType == .n64 {
@@ -419,7 +442,8 @@ enum SpecialCoreOption: String {
         var result: [Self: String] = [:]
         if game.gameType == .psp {
             result = [.ppsspp_cheats: "enabled"]
-        } else if game.gameType == .nes || game.gameType == .fds {
+        } else if game.libretroCore == .Nestopia {
+            // Aspect correction is a Nestopia option. Bismuth keeps its own defaults.
             result = [.nestopia_aspect: "uncorrected"]
         } else if game.isPicodriveCore {
             result = [

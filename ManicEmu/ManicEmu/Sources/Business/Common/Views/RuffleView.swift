@@ -6,6 +6,7 @@
 //  Copyright © 2026 Manic EMU. All rights reserved.
 //
 
+#if !os(tvOS)
 import WebKit
 
 class RuffleView: BaseView {
@@ -37,6 +38,36 @@ class RuffleView: BaseView {
         view.scrollView.bounces = false
         view.isOpaque = false
         view.backgroundColor = .black
+
+        // Ruffle calls navigator.getGamepads(). WebKit then keeps the controller's
+        // thumbstick axis callbacks. Block that before ruffle.js loads. Sticks still
+        // reach the game through FLASHEmulatorBridge.
+        let blockGamepadJS = """
+        (function () {
+            var emptyGamepads = function () { return []; };
+            function replace(target) {
+                if (!target) { return; }
+                try {
+                    Object.defineProperty(target, 'getGamepads', {
+                        configurable: true,
+                        writable: true,
+                        value: emptyGamepads
+                    });
+                } catch (error) {}
+            }
+            replace(Navigator.prototype);
+            try { navigator.getGamepads = emptyGamepads; } catch (error) {}
+            function stopGamepadEvent(event) { event.stopImmediatePropagation(); }
+            window.addEventListener('gamepadconnected', stopGamepadEvent, true);
+            window.addEventListener('gamepaddisconnected', stopGamepadEvent, true);
+        })();
+        """
+        let blockGamepadScript = WKUserScript(
+            source: blockGamepadJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        view.configuration.userContentController.addUserScript(blockGamepadScript)
 
         let consoleHookJS = """
         (function () {
@@ -70,6 +101,9 @@ class RuffleView: BaseView {
 
     deinit {
         localServer.stop()
+        DispatchQueue.main.async {
+            ExternalGameControllerManager.shared.restoreMFiThumbstickHandlers()
+        }
     }
 
     override init(frame: CGRect) {
@@ -277,3 +311,4 @@ extension RuffleView: WKNavigationDelegate {
 }
 
 extension RuffleView: WKUIDelegate {}
+#endif

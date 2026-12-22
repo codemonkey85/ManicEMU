@@ -15,18 +15,23 @@ import ZipArchive
 class BIOSSelectionView: BaseView {
     
     private enum SectionIndex: Int, CaseIterable {
-        case amiga, c64, pce, ngc, wii, symbian, lynx, a7800, a5200, arcade, mcd, ss, ds, ps1, dc, gb, gbc, gba, fds, pm, _3ds
+        case _3ds, ngc, wii, arcade, ds, ps1, ps2, psv, ss, dc, gb, gbc, gba, ngp, ngpc, symbian, mcd, _32x, fds, amiga, c64, pce, lynx, a7800, a5200, pm
+        
         var title: String {
             switch self {
             case .arcade: GameType.arcade.localizedName
             case .mcd: GameType.mcd.localizedName
+            case ._32x: GameType._32x.localizedName
             case .ss: GameType.ss.localizedName
             case .ds: GameType.ds.localizedName
             case .ps1: GameType.ps1.localizedName
+            case .ps2: GameType.ps2.localizedName
             case .dc: GameType.dc.localizedName
             case .gb: GameType.gb.localizedName
             case .gbc: GameType.gbc.localizedName
             case .gba: GameType.gba.localizedName
+            case .ngp: GameType.ngp.localizedName
+            case .ngpc: GameType.ngpc.localizedName
             case .fds: GameType.fds.localizedName
             case .pm: GameType.pm.localizedName
             case ._3ds: GameType._3ds.localizedName
@@ -39,6 +44,7 @@ class BIOSSelectionView: BaseView {
             case .pce: GameType.pce.localizedName
             case .c64: GameType.c64.localizedName
             case .amiga: GameType.amiga.localizedName
+            case .psv: GameType.psv.localizedName
             }
         }
         
@@ -46,13 +52,17 @@ class BIOSSelectionView: BaseView {
             switch self {
             case .arcade: return .arcade
             case .mcd: return .mcd
+            case ._32x: return ._32x
             case .ss: return .ss
             case .ds: return .ds
             case .ps1: return .ps1
+            case .ps2: return .ps2
             case .dc: return .dc
             case .gb: return .gb
             case .gbc: return .gbc
             case .gba: return .gba
+            case .ngp: return .ngp
+            case .ngpc: return .ngpc
             case .fds: return .fds
             case .pm: return .pm
             case ._3ds: return ._3ds
@@ -65,6 +75,7 @@ class BIOSSelectionView: BaseView {
             case .pce: return .pce
             case .c64: return .c64
             case .amiga: return .amiga
+            case .psv: return .psv
             }
         }
     }
@@ -72,6 +83,8 @@ class BIOSSelectionView: BaseView {
     private let gameType: GameType?
     private var biosItemMaps: [GameType: [BIOSItem]]
     private let showClose: Bool
+    /// Play on Apple Watch waits until the required BIOS file has been imported.
+    var onBIOSImported: (() -> Void)?
     
     private lazy var listPageView: ASListPageView = {
         let view = ASListPageView(getListPage())
@@ -173,7 +186,7 @@ class BIOSSelectionView: BaseView {
         return ASListPage(navigation: navigation,
                           sections: sections,
                           backgroundColor: .clear,
-                          listInsets: .insets(bottom: R.Size.ContentInsetBottomForSettingPage(showAsDetail: (UIDevice.isPad && !showClose) || UIDevice.isPhoneDuoInnerFullScreen)),
+                          listInsets: .insets(bottom: R.Size.ContentInsetBottomForSettingPage(showAsDetail: ((UIDevice.isPad || UIDevice.isTV) && !showClose) || UIDevice.isPhoneDuoInnerFullScreen)),
                           pageInsets: .insets(top: showClose ? R.Size.SheetGrabberTopInset : R.Size.ContentInsetTop(window: hostingWindow)))
     }
     
@@ -200,9 +213,11 @@ class BIOSSelectionView: BaseView {
             item.fileName == "IPL.bin" {
             styles.append(.chevron(.init()))
         } else {
-            styles.append(.button(.large(title: importTitle,
-                                         titleColor: item.imported ? R.Color.Green : R.Color.Red,
-                                         background: .clear)))
+            var button = ASButton.large(title: importTitle,
+                                        titleColor: item.imported ? R.Color.Green : R.Color.Red,
+                                        background: .clear)
+            button.state = item.fileName == "MAME BIOS" ? .normal : .disabled
+            styles.append(.button(button))
         }
         return .normal(styles)
     }
@@ -230,6 +245,15 @@ class BIOSSelectionView: BaseView {
         let fileManager = FileManager.default
         guard var biosItems = self.biosItemMaps[gameType] else { return }
         for (index, bios) in biosItems.enumerated() {
+            if gameType == .psv {
+                // PSVUPDAT.PUP is the system firmware. PSP2UPDAT.PUP is the font package.
+                if bios.fileName.uppercased() == "PSVUPDAT.PUP" {
+                    biosItems[index].imported = PSVEmulatorBridge.firmwareInstalled
+                } else {
+                    biosItems[index].imported = PSVEmulatorBridge.fontPackageInstalled
+                }
+                continue
+            }
             if bios.fileName.lowercased() == "aes_keys.txt" {
                 biosItems[index].imported = fileManager.fileExists(atPath: R.Path.ThreeDSSystemData.appendingPathComponent("aes_keys.txt"))
                 continue
@@ -353,9 +377,12 @@ class BIOSSelectionView: BaseView {
     private func importAesKeys() {
         var types = UTType.binTypes
         types.append(.plainText)
-        FilesImporter.shared.presentImportController(supportedTypes: types, allowsMultipleSelection: false, manualHandle: { urls in
+#if os(tvOS)
+        types.append(UTType(filenameExtension: "txt")!)
+#endif
+        FilesImporter.shared.presentImportController(supportedTypes: types, allowsMultipleSelection: false, manualHandle: { [weak self] urls in
             UIView.makeLoading()
-            DispatchQueue.global().async {
+            DispatchQueue.global().async { [weak self] in
                 let fileName = "aes_keys.txt"
                 let matched = urls.first { $0.lastPathComponent.lowercased() == fileName }
                 var success = false
@@ -383,6 +410,32 @@ class BIOSSelectionView: BaseView {
 
     private func importBios(gameType: GameType) {
         func importFromFiles() {
+            if gameType == .psv {
+                let pupType = UTType(filenameExtension: "pup")
+                let types = pupType == nil ? UTType.binTypes : UTType.binTypes + [pupType!]
+                FilesImporter.shared.presentImportController(supportedTypes: types, allowsMultipleSelection: true, manualHandle: { [weak self] urls in
+                    let pups = urls.filter { $0.pathExtension.lowercased() == "pup" }
+                    guard !pups.isEmpty else {
+                        UIView.makeToast(message: R.string.localizable.biosImportFailed())
+                        return
+                    }
+                    UIView.makeLoading()
+                    DispatchQueue.global().async { [weak self] in
+                        let errors = PSVEmulatorBridge.installFirmware(at: pups)
+                        DispatchQueue.main.async {
+                            UIView.hideLoading()
+                            if errors.isEmpty {
+                                UIView.makeToast(message: R.string.localizable.biosImportSuccess(pups.map(\.lastPathComponent).joined(separator: "\n")))
+                            } else {
+                                UIView.makeToast(message: errors.joined(separator: "\n"))
+                            }
+                            self?.reloadImportState(gameType: .psv, updateViews: true)
+                            self?.onBIOSImported?()
+                        }
+                    }
+                }, in: hostingWindowScene)
+                return
+            }
             FilesImporter.shared.presentImportController(supportedTypes: UTType.binTypes, allowsMultipleSelection: true, manualHandle: { [weak self] urls in
                 guard let self else { return }
                 UIView.makeLoading()
@@ -393,7 +446,9 @@ class BIOSSelectionView: BaseView {
                     for url in urls {
                         guard let biosItems = self.biosItemMaps[gameType] else { continue }
                         biosItems.forEach({ bios in
-                            if url.lastPathComponent.lowercased() == bios.fileName.lowercased() {
+                            // PS2 dumps are named after the console model, so the first picked file becomes the fixed BIOS name.
+                            if url.lastPathComponent.lowercased() == bios.fileName.lowercased() ||
+                                (gameType == .ps2 && matchs.isEmpty) {
                                 matchs.append((url, bios.fileName))
                             } else if bios.fileName == R.Strings.MAMEBiosTitle,
                                       let _ = R.BIOS.MAMEBiosMap[url.lastPathComponent.lowercased()] {
@@ -444,6 +499,13 @@ class BIOSSelectionView: BaseView {
                             UIView.makeToast(message: R.string.localizable.biosImportSuccess((matchs+mameMatchs).reduce("") { $0 + $1.fileName + "\n" }))
                             
                             self.reloadImportState(gameType: gameType, updateViews: true)
+#if os(iOS) && (SIDE_LOAD_WATCH || !SIDE_LOAD)
+                            let watchFirmware = ["gb_bios.bin", "gbc_bios.bin", "gba_bios.bin", "disksys.rom", "ngp_bios.bin", "ngpc_bios.bin"]
+                            if matchs.contains(where: { watchFirmware.contains($0.fileName.lowercased()) }) {
+                                self.onBIOSImported?()
+                                WatchSyncService.shared.refresh()
+                            }
+#endif
                             
                             if gameType == .ds {
                                 let ndsBiosCompletion = gameType.isNDSBiosComplete()
@@ -574,7 +636,8 @@ class BIOSSelectionView: BaseView {
 }
 
 extension BIOSSelectionView: ShowableView {
-    static func show(gameType: GameType) {
-        Self.show(parameters: gameType)
+    static func show(gameType: GameType, onImported: (() -> Void)? = nil) {
+        let view = Self.show(parameters: gameType)
+        view?.onBIOSImported = onImported
     }
 }

@@ -10,7 +10,9 @@
 import UIKit
 
 import Schedule
+#if os(iOS)
 import Haptica
+#endif
 import RealmSwift
 import ProHUD
 import IceCream
@@ -28,7 +30,7 @@ class PlayViewController: GameViewController {
     /// Jitless Flycast (DC + Naomi/Atomiswave/SystemSP).
     private var isJitlessFlycast: Bool {
         (manicGame.gameType == .dc || manicGame.isSegaArcade)
-            && !(LibretroCore.jitAvailable() && manicGame.jit)
+        && !(LibretroCore.jitAvailable() && manicGame.jit)
     }
     //MARK: 通知定义
     private var notificationTokens = [Any]()
@@ -45,8 +47,8 @@ class PlayViewController: GameViewController {
                 //每分钟保存一次存档
                 DispatchQueue.main.async { [weak self] in
                     guard let self,
-                            !self.manicGame.isCitra3DS,
-                            Settings.defalut.autoSaveState else { return }
+                          !self.manicGame.isCitra3DS,
+                          Settings.defalut.autoSaveState else { return }
                     self.saveState(type: .autoSaveState)
                 }
             }
@@ -64,8 +66,10 @@ class PlayViewController: GameViewController {
     }
     //游戏控制器，如果游戏在运行中则有值，没有进行游戏的时候则为nil
     static weak var currentPlayViewController: PlayViewController? = nil
+#if !os(tvOS)
     //屏幕上的功能按钮容器
     private var shortcutsButtonContainer: ShortcutButtonContainerView
+#endif
     //渲染视图
     private var gameMetalView: UIView? = nil
     //3DS核心
@@ -90,6 +94,24 @@ class PlayViewController: GameViewController {
         }
         return nil
     }
+    /// Built-in PCSX2 core; `gameMetalView` holds its render view.
+    private var pcsx2Core: PS2EmulatorBridge? {
+        if manicGame.isPCSX2Core {
+            return PS2EmulatorBridge.shared
+        }
+        return nil
+    }
+    private var didStartPCSX2 = false
+    /// Built-in Vita3K core; `gameMetalView` holds its render view.
+    private var psvCore: PSVEmulatorBridge? {
+        if manicGame.isPSVCore {
+            return PSVEmulatorBridge.shared
+        }
+        return nil
+    }
+    private var didStartPSV = false
+    /// Start failures the current play session has already shown. The core can report the same text many times.
+    private var psvShownErrors: Set<String> = []
     //监听静音键变化
     private lazy var muteSwitchMonitor = DLTAMuteSwitchMonitor()
     //kvo监听
@@ -106,8 +128,10 @@ class PlayViewController: GameViewController {
     private var progressAchievements: [CheevosAchievement] = []
     //挑战中的成就
     private var challengeAchievements: [CheevosAchievement] = []
+#if !os(tvOS)
     ///TriggerProView
     private var triggerProView: TriggerProView?
+#endif
     ///背景图片
     private var backgroundImageView: UIImageView? = nil
     ///flex皮肤的menu和flex按钮
@@ -136,6 +160,15 @@ class PlayViewController: GameViewController {
     private var isFirstTimeSetGBPalette = true;
     
     private var aiplayScaledDimensions: CGSize = .zero
+#if os(tvOS)
+    /// Play-view size last used for the skinless picture. Skips a repeat layout.
+    private var tvPictureContainerSize: CGSize = .zero
+    private var isRelayoutTVPicture = false
+    /// Remote-app pointer over the game picture. Only touch-capable platforms get one.
+    var tvCursorView: TVCursorView?
+    /// Long-press Select drives `tvCursorView` instead of the core.
+    let tvCursorMode = TVCursorMode()
+#endif
     /// iOS 27 external-display registration. Held as Any because the type is iOS 27 only.
     private var airPlaySceneRegistration: Any?
     
@@ -147,7 +180,7 @@ class PlayViewController: GameViewController {
     static func startGame(game: Game, saveState: GameSaveState? = nil, in scene: UIWindowScene?) {
         var tabletopPaused = false
         var holdTabletopPause = false
-        if #available(iOS 27.1, *) {
+        if #available(iOS 27.1, tvOS 27.1, *) {
             tabletopPaused = DuoTabletopKit.pauseTabletopForPlay()
         }
         // In-app paths that never present the game resume Tabletop when this function returns.
@@ -155,7 +188,7 @@ class PlayViewController: GameViewController {
         func releaseTabletopIfNotPlaying() {
             guard tabletopPaused, !holdTabletopPause else { return }
             tabletopPaused = false
-            if #available(iOS 27.1, *) {
+            if #available(iOS 27.1, tvOS 27.1, *) {
                 DuoTabletopKit.resumeTabletopIfStillPartiallyOpen()
             }
         }
@@ -165,9 +198,24 @@ class PlayViewController: GameViewController {
             game.handleTapAction(forceQuick: true, in: scene)
             return
         }
-        if game.gameType == .ns || game.gameType == .xbox360 || game.gameType == .xbox || game.gameType == .ps2 || game.gameType == .wiiu {
+#if os(tvOS)
+        // Transfer mode: refresh the ROM and saves from the host, then launch again.
+        if TVTransferClient.shared.needsPreparation(for: game) {
+            TVTransferClient.shared.prepare(game: game) { ready in
+                if ready {
+                    startGame(game: game, saveState: saveState, in: scene)
+                }
+            }
+            return
+        }
+#endif
+        if game.gameType == .ns ||
+            game.gameType == .xbox360 ||
+            game.gameType == .xbox ||
+            game.isExternalPS2 ||
+            game.gameType == .wiiu {
             holdTabletopPause = true
-            if #available(iOS 27.1, *) {
+            if #available(iOS 27.1, tvOS 27.1, *) {
                 DuoTabletopKit.markTabletopResumeWhenActive()
             }
             if game.gameType == .ns {
@@ -204,7 +252,7 @@ class PlayViewController: GameViewController {
                 }
                 func launchGameByDismissOtherVC() {
                     holdTabletopPause = true
-                    if #available(iOS 27.1, *) {
+                    if #available(iOS 27.1, tvOS 27.1, *) {
                         DuoTabletopKit.pauseTabletopForPlay()
                     }
                     //Clear the image memory cache before starting the game.
@@ -303,12 +351,6 @@ class PlayViewController: GameViewController {
             if availability == .syncing {
                 UIView.makeToast(message: R.string.localizable.iCloudROMStillSyncing())
             }
-            if !FilesSyncPolicy.shouldSyncROM(game) {
-                if availability != .syncing {
-                    UIView.makeToast(message: R.string.localizable.loadGameErrorRomNotExist())
-                }
-                return
-            }
             UIView.makeLoading()
             FilesSyncManager.shared.ensureROM(for: game) { error in
                 UIView.hideLoading()
@@ -337,7 +379,9 @@ class PlayViewController: GameViewController {
     
     private init(game: Game, saveState: GameSaveState? = nil) {
         manicGame = game
+#if !os(tvOS)
         shortcutsButtonContainer = ShortcutButtonContainerView(game: game)
+#endif
         super.init()
         Log.debug("⚠️ \(ObjectIdentifier(self)) init")
         loadSaveState = saveState
@@ -408,8 +452,8 @@ class PlayViewController: GameViewController {
             case .change(_, let properties):
                 for property in properties {
                     if property.name == "threeDSMode",
-                        self.manicGame.isCitra3DS,
-                        let citraCore = self.citraCore {
+                       self.manicGame.isCitra3DS,
+                       let citraCore = self.citraCore {
                         citraCore.updateConfig()
                     }
                 }
@@ -457,21 +501,28 @@ class PlayViewController: GameViewController {
             self?.updateAirPlay()
         })
         notificationTokens.append(center.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] notification in
-            //进入后台
+            // Entering background
             guard let self = self else { return }
             self.pauseEmulationIfNeed()
+#if os(tvOS)
+            self.tvSceneWillDeactivate(game: self.manicGame)
+#endif
         })
         notificationTokens.append(center.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { [weak self] notification in
-            //从后台回到前台
+            // Back to foreground
+#if !os(tvOS)
             self?.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+#endif
             guard let self = self else { return }
             if self.gameViewControllerShouldResume(self) {
                 self.resumeEmulationAndHandleAudio()
             }
         })
         notificationTokens.append(center.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] notification in
-            //keywindow变化
+            // Key window changed
+#if !os(tvOS)
             self?.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+#endif
         })
         notificationTokens.append(center.addObserver(forName: R.NotificationName.MembershipChange, object: nil, queue: .main) { [weak self] notification in
             //购买会员成功
@@ -608,7 +659,8 @@ class PlayViewController: GameViewController {
                         }
                     }
                 } else {
-                    //获得成就
+                    // A single achievement unlocked.
+                    AchievementSoundEffects.shared.play(.unlock)
                     self.showRetroAchievements(badgeUrl: achievement.unlockedBadgeUrl,
                                                title: R.string.localizable.achievementUnlocked(),
                                                message: achievement.title) { [weak self] in
@@ -631,7 +683,8 @@ class PlayViewController: GameViewController {
                 }
                 
             } else if let summary = notification.object as? CheevosSummary {
-                //启动RetroAchievements
+                // RetroAchievements recognized this game.
+                AchievementSoundEffects.shared.play(.info)
                 self.showRetroAchievements(badgeUrl: summary.badgeUrl,
                                            title: summary.title ?? R.string.localizable.achievementsGo() + " (\(self.isHardcoreMode ? R.string.localizable.hardcore() : R.string.localizable.softcore()))",
                                            message: R.string.localizable.achievementsSummary(summary.unlockedAchievementsNum, summary.coreAchievementsNum),
@@ -658,16 +711,32 @@ class PlayViewController: GameViewController {
                     }
                 }
             } else if let leaderboard = notification.object as? CheevosLeaderboard {
-                //排行榜提示
-                if let title = leaderboard.title, let description = leaderboard._description {
-                    self.showRetroAchievements(title: R.string.localizable.leaderboardStart() + title, message: description, hideIcon: true);
+                let phase = leaderboard.phase ?? "started"
+                if phase == "failed" {
+                    if let title = leaderboard.title {
+                        self.showRetroAchievements(title: R.string.localizable.leaderboardFailed() + title,
+                                                   message: R.string.localizable.leaderboardAttemptFailed(),
+                                                   hideIcon: true)
+                    }
+                } else if phase == "submitted" {
+                    AchievementSoundEffects.shared.play(.submit)
+                    if let title = leaderboard.title {
+                        let message = leaderboard.trackerValue.flatMap { value -> String? in
+                            value.isEmpty ? nil : R.string.localizable.leaderboardSubmittedValue(value)
+                        } ?? leaderboard._description
+                        self.showRetroAchievements(title: R.string.localizable.leaderboardSubmitted() + title,
+                                                   message: message,
+                                                   hideIcon: true)
+                    }
+                } else if let title = leaderboard.title, let description = leaderboard._description {
+                    self.showRetroAchievements(title: R.string.localizable.leaderboardStart() + title, message: description, hideIcon: true)
+                    if let coverUrl = manicGame.onlineCoverUrl, manicGame.gameCover == nil {
+                        leaderboard.badgeUrl = coverUrl
+                    } else if let data = manicGame.gameCover?.storedData() {
+                        leaderboard.image = UIImage.tryDataImageOrPlaceholder(tryData: data, preferenceSize: .init(40))
+                    }
+                    self.leaderboards.append(leaderboard)
                 }
-                if let coverUrl = manicGame.onlineCoverUrl, manicGame.gameCover == nil {
-                    leaderboard.badgeUrl = coverUrl
-                } else if let data = manicGame.gameCover?.storedData() {
-                    leaderboard.image = UIImage.tryDataImageOrPlaceholder(tryData: data, preferenceSize: .init(40))
-                }
-                self.leaderboards.append(leaderboard)
                 
             } else if let message = notification.object as? String {
                 UIView.makeToast(message: message)
@@ -680,13 +749,19 @@ class PlayViewController: GameViewController {
             self.quit()
         }))
         notificationTokens.append(center.addObserver(forName: R.NotificationName.TurnOffHardcore, object: nil, queue: .main, using: { [weak self] notification in
-            //关闭硬核模式
+            // Session flag only. The saved preference is updated by the control that posts this.
             guard let self else { return }
             self.isHardcoreMode = false
-            LibretroCore.sharedInstance().updateLibretroConfig("cheevos_hardcore_mode_enable", value: "false")
-            LibretroCore.sharedInstance().turnOffHardcode()
-            if self.manicGame.gameType == .psp {
-                LibretroCore.sharedInstance().updateRunningCoreConfigs(["ppsspp_cheats": "enabled"], flush: false)
+            if self.manicGame.isPCSX2Core {
+                self.pcsx2Core?.setRetroAchievementsHardcore(false)
+                // Hardcore had forced cheats off. Reload them after ChallengeMode is queued, so the core applies cheats once hardcore is down.
+                self.updateCheatCodes()
+            } else {
+                LibretroCore.sharedInstance().updateLibretroConfig("cheevos_hardcore_mode_enable", value: "false")
+                LibretroCore.sharedInstance().turnOffHardcode()
+                if self.manicGame.gameType == .psp {
+                    LibretroCore.sharedInstance().updateRunningCoreConfigs(["ppsspp_cheats": "enabled"], flush: false)
+                }
             }
         }))
         notificationTokens.append(center.addObserver(forName: R.NotificationName.TurnOffAlwaysShowProgress, object: nil, queue: .main, using: {
@@ -775,7 +850,7 @@ class PlayViewController: GameViewController {
         super.viewDidLoad()
         
         PlayViewController.currentPlayViewController = self
-        if #available(iOS 27.0, *) {
+        if #available(iOS 27.0, tvOS 27.0, *) {
             registerAirPlayScene()
         }
         ExternalInputDispatch.sink = .gameplay
@@ -784,15 +859,17 @@ class PlayViewController: GameViewController {
         //发送开始游戏通知
         NotificationCenter.default.post(name: R.NotificationName.StartPlayGame, object: nil)
         
+#if !os(tvOS)
         //添加功能按钮容器按钮
         shortcutsButtonContainer.isHidden = true
         view.addSubview(shortcutsButtonContainer)
-
+#endif
+        
         //设置外设控制器
         updateExternalGameController()
         // Load default core config after JIT is ready (sideload waits for CS_DEBUGGED first).
         LibretroCore.sharedInstance().forbitJIT = manicGame.safeMode
-#if SIDE_LOAD
+#if SIDE_LOAD && !os(tvOS)
         StikJITHostCoordinator.shared.acquireIfNeeded(game: manicGame) { [weak self] in
             guard let self else { return }
             self.loadConfig()
@@ -817,16 +894,27 @@ class PlayViewController: GameViewController {
     
     override func viewWillAppear(_ animated: Bool) {
         setOrientationConfig()
+#if !os(tvOS)
         setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+#endif
     }
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        //更新皮肤
+        // Update skin
         updateSkin()
-        //更新声音
+        // Update audio
         updateAudio()
+#if os(iOS) && (SIDE_LOAD_WATCH || !SIDE_LOAD)
+        if manicGame.getExtraBool(key: ExtraKey.playOnWatch.rawValue) == true {
+            WatchSyncService.shared.setPlaying(gameId: manicGame.id)
+        }
+#endif
+#if os(tvOS)
+        tvGameDidAppear(game: manicGame)
+#else
         shortcutsButtonContainer.isHidden = false
+#endif
         //游戏启动稳定后禁用安全模式
         if manicGame.safeMode {
             DispatchQueue.main.asyncAfter(delay: 5, execute: { [weak self] in
@@ -835,8 +923,18 @@ class PlayViewController: GameViewController {
         }
     }
     
+#if os(tvOS)
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        relayoutTVPicture()
+    }
+#endif
+    
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+#if os(iOS) && (SIDE_LOAD_WATCH || !SIDE_LOAD)
+        WatchSyncService.shared.setPlaying(gameId: nil)
+#endif
         resetOrientationConfig()
         if manicGame.safeMode {
             manicGame.safeMode = false
@@ -846,16 +944,21 @@ class PlayViewController: GameViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         repeatTimer.suspend()
-        //清理AirPlay画面
+#if os(tvOS)
+        tvGameDidDisappear(game: manicGame)
+#endif
+        // Tear down the AirPlay picture
+#if !os(tvOS)
         if let airPlayViewController = ExternalSceneDelegate.airPlayViewController, let airPlayGameView = airPlayViewController.libretroView {
-            if manicGame.isLibretroType || manicGame.isJGenesisCore || manicGame.isJ2MECore || manicGame.isRuffleCore {
+            if manicGame.isLibretroType || manicGame.isJGenesisCore || manicGame.isJ2MECore || manicGame.isRuffleCore || manicGame.isPCSX2Core {
                 airPlayGameView.parentViewController?.removeFromParent()
                 airPlayGameView.removeFromSuperview()
                 airPlayViewController.libretroView = nil
             }
         }
+#endif
         
-#if !SIDE_LOAD
+#if !SIDE_LOAD && !os(tvOS)
         if manicGame.totalPlayDuration > 30 * 60 * 1000 { //玩超过30分钟 尝试弹起评价
             if let scene = ApplicationSceneDelegate.applicationScene {
                 if let showDate = UserDefaults.standard.date(forKey: R.DefaultKey.ShowRequestReviewDate), showDate.isInToday {
@@ -872,14 +975,19 @@ class PlayViewController: GameViewController {
             citraCore?.destory()
         }
         
+        if isBeingDismissed || isMovingFromParent {
+            // Closing without quit() must not leave the VM running; stop() is a no-op once it is down.
+            pcsx2Core?.stop()
+        }
+        
         removeExternalGameControllerReceivers()
         PlayViewController.currentPlayViewController = nil
         PlayViewController.refreshExternalInputSink()
         if isBeingDismissed || isMovingFromParent {
-            if #available(iOS 27.0, *) {
+            if #available(iOS 27.0, tvOS 27.0, *) {
                 unregisterAirPlayScene()
             }
-            if #available(iOS 27.1, *) {
+            if #available(iOS 27.1, tvOS 27.1, *) {
                 DuoTabletopKit.resumeTabletopAfterPlayIfNeeded()
             }
         }
@@ -897,7 +1005,7 @@ class PlayViewController: GameViewController {
         }
         //Libretro已经停止，不要在这里进行注销事项，应该在stop()函数中完成
         
-#if SIDE_LOAD
+#if SIDE_LOAD && !os(tvOS)
         if LibretroCore.jitAvailable(), manicGame.supportJit, manicGame.jit, !manicGame.safeMode {
             if StikJITManager.shared.jitLaunchMode == .builtInDebugger, ProcessInfo.processInfo.hasTXM {
                 StikJITHostCoordinator.shared.reacquireAfterDetach()
@@ -923,14 +1031,15 @@ class PlayViewController: GameViewController {
         LibretroNetplaySession.shared.clear()
     }
     
+#if !os(tvOS)
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, tvOS 26.0, *) {
             return OrientationLockPin.resolvedMask(for: hostingWindow)
         }
         return super.supportedInterfaceOrientations
     }
     
-    @available(iOS 26.0, *)
+    @available(iOS 26.0, tvOS 26.0, *)
     override var prefersInterfaceOrientationLocked: Bool {
         OrientationLockPin.prefersLocked
     }
@@ -944,12 +1053,15 @@ class PlayViewController: GameViewController {
         }
         return super.preferredInterfaceOrientationForPresentation
     }
+#endif
     
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         if manicGame.isLibretroType, !LibretroCore.sharedInstance().isCoreRunning() {
             return
         }
+#if !os(tvOS)
         OrientationLockPin.resistPortraitTransitionIfNeeded(to: size)
+#endif
         let fromSize = R.Size.ApplicationWindowSize
         let toSize = size
         if manicGame.orientation == .portrait {
@@ -983,9 +1095,11 @@ class PlayViewController: GameViewController {
         }
     }
     
+#if !os(tvOS)
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
         return .all
     }
+#endif
     
     override func gameController(_ gameController: any GameController, didActivate input: any Input, value: Double) {
         if !Thread.isMainThread {
@@ -994,6 +1108,12 @@ class PlayViewController: GameViewController {
             }
             return
         }
+        #if os(tvOS)
+        // Remote and controllers belong to the system keyboard until editing ends.
+        if TVTextEntry.isActive { return }
+        // Already queued when the pointer gate closed. Skip mapped app actions.
+        if tvCursorMode.owns(gameController) { return }
+        #endif
         if gameController.inputType == .mfi || gameController.inputType == .keyboard {
             guard ExternalInputDispatch.sink == .gameplay else { return }
         }
@@ -1022,6 +1142,9 @@ class PlayViewController: GameViewController {
             }
             return
         }
+        #if os(tvOS)
+        if tvCursorMode.owns(gameController) { return }
+        #endif
         if let directKeyboardInput = input as? AnyInput,
            directKeyboardInput.type == .controller(GameControllerInputType("directKeyboard")) {
             if manicGame.isRuffleCore,
@@ -1068,6 +1191,13 @@ extension PlayViewController {
     
     private func saveState(type: GameSaveStateType) {
         guard manicGame.supportSaveState else { return }
+        // PCSX2 only rejects loading a state in hardcore. Block the write as well.
+        if manicGame.isPCSX2Core, isHardcoreMode {
+            if type == .manualSaveState {
+                UIView.makeToast(message: R.string.localizable.notAllowHardcore())
+            }
+            return
+        }
         let now = Date.now
         if type == .manualSaveState,
            let lastSaveDate = lastSaveDate,
@@ -1134,7 +1264,7 @@ extension PlayViewController {
             LibretroCore.sharedInstance().snapshot { [weak self] snapshot in
                 guard let self else { return }
                 var image = snapshot
-                if (self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS), let i = image {
+                if (self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS || self.manicGame.isPokeDaisyCore), let i = image {
                     image = self.snapShotForDualScreen(topOnly: true, source: i)?.first
                 }
                 LibretroCore.sharedInstance().saveState { [weak self] statePath in
@@ -1157,6 +1287,17 @@ extension PlayViewController {
                                         statePath: nil,
                                         stateData: data)
                 }
+            }
+        } else if let pcsx2Core {
+            let image = gameMetalView?.asImage()
+            let statePath = R.Path.Temp.appendingPathComponent("\(UUID().uuidString).p2s")
+            pcsx2Core.saveState(to: URL(fileURLWithPath: statePath)) { [weak self] isSuccess in
+                defer { try? FileManager.safeRemoveItem(at: URL(fileURLWithPath: statePath)) }
+                guard let self, isSuccess else { return }
+                persistentSaveState(stateName: self.manicGame.fileName,
+                                    image: image,
+                                    statePath: statePath,
+                                    stateData: nil)
             }
         }
     }
@@ -1193,8 +1334,8 @@ extension PlayViewController {
                 if let statePath = state.stateData?.filePath.path,
                    LibretroCore.sharedInstance().loadState(statePath) {
                     if manicGame.gameType != .dc,
-                        !manicGame.isSegaArcade,
-                        (state.getExtraInt(key: ExtraKey.saveStateCore.rawValue) ?? 0) != manicGame.defaultCore {
+                       !manicGame.isSegaArcade,
+                       (state.getExtraInt(key: ExtraKey.saveStateCore.rawValue) ?? 0) != manicGame.defaultCore {
                         UIView.makeToast(message: R.string.localizable.latestSaveStateUnCompatible())
                     } else {
                         resumeEmulationAndHandleAudio()
@@ -1222,6 +1363,26 @@ extension PlayViewController {
                         } else {
                             UIView.makeToast(message: R.string.localizable.loadSaveStateFailed())
                         }
+                    }
+                }
+            } else if let pcsx2Core {
+                guard !isHardcoreMode else {
+                    UIView.makeToast(message: R.string.localizable.notAllowHardcore())
+                    return
+                }
+                guard let stateUrl = state.stateData?.filePath else {
+                    UIView.makeToast(message: R.string.localizable.loadSaveStateFailed())
+                    return
+                }
+                pcsx2Core.loadState(from: stateUrl) { [weak self] isSuccess in
+                    guard let self else { return }
+                    if isSuccess {
+                        self.resumeEmulationAndHandleAudio()
+                        UIView.makeToast(message: R.string.localizable.gameSaveStateLoadSuccess())
+                        self.lastLoadDate = Date.now
+                        self.updateCheatCodes()
+                    } else {
+                        UIView.makeToast(message: R.string.localizable.loadSaveStateFailed())
                     }
                 }
             }
@@ -1259,7 +1420,8 @@ extension PlayViewController {
                 })
             }
         } else if inputStringValue == "flex" {
-            //缩放游戏画面
+            // Scale the game picture (Flex skins are iOS-only)
+#if !os(tvOS)
             guard gameViews.count > 0 else {
                 UIView.makeToast(message: R.string.localizable.flexSkinSettingError())
                 return
@@ -1300,14 +1462,19 @@ extension PlayViewController {
                     updateFlex(images: [])
                 }
             })
+#endif
         } else if let mappingKey = MappingOption(rawValue: inputStringValue) {
             
             guard MappingOption.availableOptions(games: [manicGame]).contains(where: { $0 == mappingKey }) else { return }
             
             if let gameOption = mappingKey.gameOption {
-                gameOption.performAction(with: [manicGame],
-                                         in: hostingWindowScene,
-                                         performImmediately: true)
+                if gameOption == .ps1ControllerMode, let pcsx2Core {
+                    pcsx2Core.updateAnalogMode()
+                } else {
+                    gameOption.performAction(with: [manicGame],
+                                             in: hostingWindowScene,
+                                             performImmediately: true)
+                }
             } else if mappingKey == .j2meSettings || mappingKey == .dosSettings {
                 GameOption.coreSettings.performAction(with: [manicGame],
                                                       in: hostingWindowScene)
@@ -1410,8 +1577,8 @@ extension PlayViewController {
             for controler in ExternalGameControllerManager.shared.connectedControllers {
                 //flash uses the raw keyboard for input
                 if manicGame.gameType == .flash,
-                    controler is KeyboardGameController,
-                    let keymapping = try? String(contentsOfFile: R.Path.Resource.appendingPathComponent("RawKeyboard.keymapping")),
+                   controler is KeyboardGameController,
+                   let keymapping = try? String(contentsOfFile: R.Path.Resource.appendingPathComponent("RawKeyboard.keymapping")),
                    let mapping = try? GameControllerInputMapping(mapping: keymapping) {
                     controler.addReceiver(self, inputMapping: mapping)
                     controler.addReceiver(emulatorCore, inputMapping: mapping)
@@ -1444,13 +1611,16 @@ extension PlayViewController {
         }
     }
     
-    /// 更新最近游戏时间
+    /// Records when the game was last played. On Apple TV this also refreshes Top Shelf.
     private func updateLatestPlayDate() {
         let date = Date()
         Log.debug("开始游戏: \(date.timeIntervalSince1970ms)")
         Game.change { _ in
             self.manicGame.latestPlayDate = date
         }
+#if os(tvOS)
+        TVTopShelfPublisher.shared.publish()
+#endif
     }
     
     var isPaused: Bool {
@@ -1464,6 +1634,10 @@ extension PlayViewController {
             return j2meCore.isPaused
         } else if manicGame.isRuffleCore, let ruffleCore {
             return ruffleCore.isPaused
+        } else if let pcsx2Core {
+            return pcsx2Core.isPaused
+        } else if let psvCore {
+            return psvCore.isPaused
         }
         return false
     }
@@ -1490,6 +1664,12 @@ extension PlayViewController {
             ruffleCore?.pause()
             ruffleCore?.save(to: manicGame.gameSaveUrl.path)
             didPause = true
+        } else if let pcsx2Core {
+            pcsx2Core.pause()
+            didPause = true
+        } else if let psvCore {
+            psvCore.pause()
+            didPause = true
         }
         if didPause {
             releaseHeldExternalCoreInputs()
@@ -1513,6 +1693,12 @@ extension PlayViewController {
             updateAudio()
         } else if manicGame.isRuffleCore {
             ruffleCore?.resume()
+            updateAudio()
+        } else if let pcsx2Core {
+            pcsx2Core.resume()
+            updateAudio()
+        } else if let psvCore {
+            psvCore.resume()
             updateAudio()
         }
         PlayViewController.refreshExternalInputSink()
@@ -1541,6 +1727,9 @@ extension PlayViewController {
         guard ExternalInputDispatch.sink == .gameplay else { return }
         guard let emulatorCore else { return }
         for controller in ExternalGameControllerManager.shared.connectedControllers {
+            #if os(tvOS)
+            if tvCursorMode.owns(controller) { continue }
+            #endif
             for (physicalInput, value) in controller.activatedInputs {
                 guard physicalInput.isContinuous else { continue }
                 if let mapped = controller.mappedInput(for: physicalInput, receiver: emulatorCore) {
@@ -1595,11 +1784,27 @@ extension PlayViewController {
             } else {
                 ruffleCore?.setMute(!manicGame.volume)
             }
+        } else if let pcsx2Core {
+            if Settings.defalut.respectSilentMode, muteSwitchMonitor.isMonitoring, muteSwitchMonitor.isMuted {
+                pcsx2Core.setMute(true)
+            } else {
+                pcsx2Core.setMute(!manicGame.volume)
+            }
+        } else if let psvCore {
+            if Settings.defalut.respectSilentMode, muteSwitchMonitor.isMonitoring, muteSwitchMonitor.isMuted {
+                psvCore.setMute(true)
+            } else {
+                psvCore.setMute(!manicGame.volume)
+            }
         }
     }
     
     private func updateCheatCodes(firstInit: Bool = false) {
         guard !manicGame.safeMode else { return }
+        if manicGame.isPCSX2Core {
+            PS2CheatFile.sync(game: manicGame)
+            return
+        }
         guard !isWFCConnect else { return }
         guard !isHardcoreMode else { return }
         if manicGame.gameType == ._3ds {
@@ -1664,10 +1869,10 @@ extension PlayViewController {
         } else if manicGame.isLibretroType {
             DispatchQueue.main.asyncAfter(delay: manicGame.isPicodriveCore && firstInit ? 1 : 0) {
                 if self.manicGame.gameType == .arcade,
-                    !self.manicGame.isSegaArcade,
-                    self.manicGame.defaultCore == 1,
-                    firstInit,
-                    !self.isHardcoreMode {
+                   !self.manicGame.isSegaArcade,
+                   self.manicGame.defaultCore == 1,
+                   firstInit,
+                   !self.isHardcoreMode {
                     //FBNeo激活作弊码
                     if let configs = LibretroCore.sharedInstance().getConfigs(EmulationCore.FinalBurnNeo.name) {
                         var needToActivedKeys = [String]()
@@ -1725,7 +1930,10 @@ extension PlayViewController {
     }
     
     private func updateFilter() {
-        guard !manicGame.safeMode else { return }
+        guard !manicGame.safeMode else {
+            updateDualScreenViews()
+            return
+        }
         guard manicGame.supportGlslShaders || manicGame.supportSlangShaders else { return }
         guard manicGame.isLibretroType else { return }
         
@@ -1748,6 +1956,18 @@ extension PlayViewController {
     
     //加载默认配置
     private func loadConfig() {
+        MD.isBlastEmCore = manicGame.gameType == .md && manicGame.isBlastEmCore
+        MCD.isJGenesisCore = manicGame.gameType == .mcd && manicGame.defaultCore == 1
+        MCD.isBlastEmCore = manicGame.gameType == .mcd && manicGame.isBlastEmCore
+        S2X.isJGenesisCore = manicGame.gameType == ._32x && manicGame.defaultCore == 1
+        S2X.isBlastEmCore = manicGame.gameType == ._32x && manicGame.isBlastEmCore
+        MS.isBlastEmCore = manicGame.gameType == .ms && manicGame.isBlastEmCore
+        GG.isBlastEmCore = manicGame.gameType == .gg && manicGame.isBlastEmCore
+        SG1000.isBlastEmCore = manicGame.gameType == .sg1000 && manicGame.isBlastEmCore
+        DS.isDeSmuMECore = manicGame.gameType == .ds && manicGame.defaultCore == 1
+        ThreeDS.isAzaharCore = manicGame.isAzahar3DS
+        Arcade.isSegaArcade = manicGame.gameType == .arcade && manicGame.isSegaArcade
+
         let enableAchievements = manicGame.safeMode ? false : manicGame.enableAchievements
         isHardcoreMode = enableAchievements ? manicGame.enableHarcore : false
         
@@ -1806,6 +2026,8 @@ extension PlayViewController {
                 updateLibretroCoreConfigs(core: .Nestopia, configs: [
                     .nestopia_palette: "cxa2025as"
                 ], safeMode: true)
+            } else if manicGame.libretroCore == .Bismuth {
+                updateLibretroCoreConfigs(core: .Bismuth, configs: [:], safeMode: true)
             } else if manicGame.gameType == .snes {
                 if manicGame.defaultCore == 0 {
                     updateLibretroCoreConfigs(core: .bsnes, configs: [
@@ -1823,9 +2045,6 @@ extension PlayViewController {
                 updateLibretroCoreConfigs(core: .ClownMDEmu, configs: [
                     .clownmdemu_tv_standard: tvStandard
                 ], safeMode: true)
-                if manicGame.gameType == .mcd {
-                    MCD.isJGenesisCore = false
-                }
             } else if manicGame.gameType == .ss {
                 if manicGame.defaultCore == 0 {
                     updateLibretroCoreConfigs(core: .Yabause, configs: [:], safeMode: true)
@@ -1853,15 +2072,13 @@ extension PlayViewController {
                     ], safeMode: true)
                     //wfc
                     LibretroCore.sharedInstance().setNDSWFCDNS( WFC.currentDNS());
-                    DSEmulatorBridge.shared.isDeSmuMECore = false
-                } else {
+                } else if manicGame.defaultCore == 1 {
                     //DeSmuME
                     updateLibretroCoreConfigs(core: .DeSmuME, configs: [
                         .desmume_internal_resolution: "256x192",
                         .desmume_firmware_language: "Auto",
                         .desmume_mic_mode: "physical"
                     ], safeMode: true)
-                    DSEmulatorBridge.shared.isDeSmuMECore = true
                 }
             } else if manicGame.gameType == .gba {
                 if manicGame.defaultCore == 1 {
@@ -1873,6 +2090,10 @@ extension PlayViewController {
                 } else if manicGame.defaultCore == 2 {
                     updateLibretroCoreConfigs(core: .VBAM, configs: [
                         .vbam_gbHardware: "gbc"
+                    ], safeMode: true)
+                } else if manicGame.defaultCore == 4 {
+                    updateLibretroCoreConfigs(core: .PokeDaisyGB, configs: [
+                        .mgba_gb_colors: GameOption.Palette.None.optionForMGBA
                     ], safeMode: true)
                 }
             } else if manicGame.gameType == .gb {
@@ -1889,6 +2110,10 @@ extension PlayViewController {
                     updateLibretroCoreConfigs(core: .VBAM, configs: [
                         .vbam_gbHardware: "gb",
                         .vbam_palettes: "black and white"
+                    ], safeMode: true)
+                } else if manicGame.defaultCore == 4 {
+                    updateLibretroCoreConfigs(core: .PokeDaisyGB, configs: [
+                        .mgba_gb_colors: "Grayscale"
                     ], safeMode: true)
                 }
             } else if manicGame.gameType == .n64 {
@@ -1921,17 +2146,12 @@ extension PlayViewController {
                     .reicast_dynamic_cpu_ratio: "disabled"
                 ], safeMode: true)
                 LibretroCore.sharedInstance().setLibretroLogMonitor(true)
-                if manicGame.gameType == .arcade {
-                    ArcadeEmulatorBridge.shared.isSegaArcade = manicGame.isSegaArcade
-                }
             } else if manicGame.gameType == .arcade && !manicGame.isSegaArcade {
                 if manicGame.defaultCore == 0 {
                     updateLibretroCoreConfigs(core: .MAME, configs: [:], safeMode: true)
                     LibretroCore.sharedInstance().setLibretroLogMonitor(true)
                 }
-                ArcadeEmulatorBridge.shared.isSegaArcade = false
             } else if manicGame.gameType == ._3ds {
-                ThreeDS.isAzaharCore = manicGame.isAzahar3DS
                 if manicGame.isAzahar3DS {
                     updateLibretroCoreConfigs(core: .Azahar, configs: [
                         .citra_use_cpu_jit: "disabled",
@@ -1943,10 +2163,6 @@ extension PlayViewController {
                         self.manicGame.speed = .one
                     }
                 }
-            } else if manicGame.gameType == ._32x {
-                S2X.isJGenesisCore = manicGame.defaultCore == 1
-            } else if manicGame.gameType == .mcd {
-                MCD.isJGenesisCore = manicGame.defaultCore == 1
             } else if manicGame.gameType == .a2600 {
                 updateLibretroCoreConfigs(core: .Stella, configs: [:], safeMode: true)
                 self.update2600TvColor(isInit: true)
@@ -1960,7 +2176,7 @@ extension PlayViewController {
             } else if manicGame.gameType == .doom  {
                 updateLibretroCoreConfigs(core: .PrBoom, configs: [.prboom_resolution: "320x200"], safeMode: true)
             } else if manicGame.gameType == .dos {
-                updateLibretroCoreConfigs(core: .DOSBoxPure, configs: [:])
+                updateLibretroCoreConfigs(core: .DOSBoxPure, configs: [.dosbox_pure_mouse_input: "pad"])
             } else if manicGame.gameType == .symbian {
                 var deviceIndex: Int? = nil
                 if let app = manicGame.symbianSystemApp {
@@ -2058,6 +2274,8 @@ extension PlayViewController {
             } else if manicGame.libretroCore == .Nestopia {
                 updateNESPalette(manicGame.currentNesPalette, firstInit: true)
                 updateLibretroCoreConfigs(core: .Nestopia, configs: [:])
+            } else if manicGame.libretroCore == .Bismuth {
+                updateLibretroCoreConfigs(core: .Bismuth, configs: [:])
             } else if manicGame.gameType == .snes {
                 let snesVRAM = manicGame.getExtraBool(key: ExtraKey.snesVRAM.rawValue) ?? false
                 if manicGame.defaultCore == 0 {
@@ -2075,9 +2293,6 @@ extension PlayViewController {
                 updateLibretroCoreConfigs(core: .ClownMDEmu, configs: [
                     .clownmdemu_tv_standard: ((manicGame.getExtraInt(key: ExtraKey.tvStandard.rawValue) ?? 0) == 0 ? "ntsc" : "pal")
                 ])
-                if manicGame.gameType == .mcd {
-                    MCD.isJGenesisCore = false
-                }
             } else if manicGame.gameType == .ss {
                 if manicGame.defaultCore == 0 {
                     updateLibretroCoreConfigs(core: .Yabause, configs: [:])
@@ -2128,8 +2343,7 @@ extension PlayViewController {
                     ])
                     //wfc
                     LibretroCore.sharedInstance().setNDSWFCDNS( WFC.currentDNS());
-                    DSEmulatorBridge.shared.isDeSmuMECore = false
-                } else {
+                } else if manicGame.defaultCore == 1 {
                     //DeSmuME
                     let languageOptions = R.Strings.DSConsoleLanguage
                     var languageOption = languageOptions.first!
@@ -2144,7 +2358,6 @@ extension PlayViewController {
                         .desmume_firmware_language: languageOption,
                         .desmume_mic_mode: microphone ? "physical" : "pattern"
                     ])
-                    DSEmulatorBridge.shared.isDeSmuMECore = true
                 }
             } else if manicGame.gameType == .gba {
                 if manicGame.defaultCore == 1 {
@@ -2155,6 +2368,10 @@ extension PlayViewController {
                     updateLibretroCoreConfigs(core: .Gambatte, configs: [:])
                 } else if manicGame.defaultCore == 2 {
                     updateLibretroCoreConfigs(core: .VBAM, configs: [:])
+                } else if manicGame.defaultCore == 4 {
+                    updateLibretroCoreConfigs(core: .PokeDaisyGB, configs: [
+                        .mgba_gb_colors: GameOption.Palette.None.optionForMGBA
+                    ])
                 }
             } else if manicGame.gameType == .gb {
                 if manicGame.defaultCore == 0 {
@@ -2169,6 +2386,10 @@ extension PlayViewController {
                 } else if manicGame.defaultCore == 2 {
                     updateLibretroCoreConfigs(core: .VBAM, configs: [
                         .vbam_palettes: manicGame.pallete.optionForVBAM
+                    ])
+                } else if manicGame.defaultCore == 4 {
+                    updateLibretroCoreConfigs(core: .PokeDaisyGB, configs: [
+                        .mgba_gb_colors: manicGame.pallete.optionForMGBA
                     ])
                 }
             } else if manicGame.gameType == .n64 {
@@ -2216,20 +2437,15 @@ extension PlayViewController {
                     // Jitless starves the guest CPU, so it skips rendering and packs 2-3 guest
                     // frames into one retro_run. Overclocking buys the guest enough cycles to
                     // present every frame, which keeps the frontend's pacing quantum at 1.
-                    .reicast_sh4clock: isJitlessFlycast ? "300" : "200"
+                        .reicast_sh4clock: isJitlessFlycast ? "300" : "200"
                 ])
                 LibretroCore.sharedInstance().setLibretroLogMonitor(true)
-                if manicGame.gameType == .arcade {
-                    ArcadeEmulatorBridge.shared.isSegaArcade = manicGame.isSegaArcade
-                }
             } else if manicGame.gameType == .arcade && !manicGame.isSegaArcade {
                 if manicGame.defaultCore == 0 {
                     updateLibretroCoreConfigs(core: .MAME, configs: [:])
                     LibretroCore.sharedInstance().setLibretroLogMonitor(true)
                 }
-                ArcadeEmulatorBridge.shared.isSegaArcade = false
             } else if manicGame.gameType == ._3ds {
-                ThreeDS.isAzaharCore = manicGame.isAzahar3DS
                 if manicGame.isAzahar3DS {
                     let enableJIT = LibretroCore.jitAvailable() && manicGame.jit
                     if enableJIT {
@@ -2247,10 +2463,6 @@ extension PlayViewController {
                         self.manicGame.speed = .one
                     }
                 }
-            } else if manicGame.gameType == ._32x {
-                S2X.isJGenesisCore = manicGame.defaultCore == 1
-            } else if manicGame.gameType == .mcd {
-                MCD.isJGenesisCore = manicGame.defaultCore == 1
             } else if manicGame.gameType == .a2600 {
                 updateLibretroCoreConfigs(core: .Stella, configs: [:])
                 self.update2600TvColor(isInit: true)
@@ -2274,7 +2486,8 @@ extension PlayViewController {
                     setupUniversalScript(gameType: .dos)
                 }
                 updateLibretroCoreConfigs(core: .DOSBoxPure, configs: [
-                    .dosbox_pure_cpu_core: enableJIT ? "dynamic" : "normal"
+                    .dosbox_pure_cpu_core: enableJIT ? "dynamic" : "normal",
+                    .dosbox_pure_mouse_input: "pad"
                 ])
             } else if manicGame.gameType == .symbian {
                 let enableJIT = LibretroCore.jitAvailable() && manicGame.jit
@@ -2288,10 +2501,19 @@ extension PlayViewController {
                 LibretroCore.sharedInstance().setLibretroLogMonitor(true)
             } else if manicGame.isDolphinCore {
                 var enableManicInterpreter = true
-                let enableJIT = LibretroCore.jitAvailable() && manicGame.jit
+                var enableJIT = LibretroCore.jitAvailable() && manicGame.jit
+                var jitTraceLost = false
+#if SIDE_LOAD && !os(tvOS)
+                // TXM arena setup needs a live debugger. CS_DEBUGGED can remain after detach.
+                if enableJIT, ProcessInfo.processInfo.hasTXM, !EntitlementChecker.isCurrentlyTraced {
+                    enableJIT = false
+                    jitTraceLost = true
+                    UIView.makeToast(message: R.string.localizable.jitEnvironmentExpired())
+                }
+#endif
                 if enableJIT {
                     setupUniversalScript(gameType: manicGame.gameType)
-                } else {
+                } else if !jitTraceLost {
                     enableManicInterpreter = manicGame.getExtraBool(key: ExtraKey.dolphinManicInterpreter.rawValue) ?? true
                 }
                 updateLibretroCoreConfigs(core: .Dolphin, configs: [
@@ -2435,6 +2657,18 @@ extension PlayViewController {
         skinSwitchBindDatas["reverseScreens"] = manicGame.swapScreen
         skinSwitchBindDatas["volume"] = manicGame.volume
         skinSwitchBindDatas["toggleControlls"] = manicGame.forceFullSkin
+
+        if manicGame.isPCSX2Core {
+            PS2CoreSettings.applyBeforeStart(game: manicGame)
+            if enableAchievements, manicGame.supportRetroAchievements, let user = AchievementsUser.getUser() {
+                pcsx2Core?.applyRetroAchievements(enabled: true, hardcore: isHardcoreMode, username: user.username, token: user.token)
+                setupLeaderboardView()
+                setupAchievementProgressView()
+                setupAchievementChallengeView()
+            } else {
+                pcsx2Core?.applyRetroAchievements(enabled: false, hardcore: false, username: "", token: "")
+            }
+        }
     }
     
     /// Reload the controller skin for the current orientation and settings.
@@ -2469,9 +2703,24 @@ extension PlayViewController {
                    controllerType.usesWiimoteSkin,
                    let wiimoteSkin = Database.realm.objects(Skin.self).where({
                        $0.identifier == R.Strings.WiimoteSkinIdentifier }).first,
-                   let wiimoteControllerSkin = ControllerSkin(fileURL: wiimoteSkin.fileURL) {
+                   let wiimoteControllerSkin = wiimoteSkin.controllerSkin {
                     //If the user has set up a Wiimote controller and hasn't specifically picked a preferred skin, then assign the Wiimote skin to them.
                     controllerView.controllerSkin = wiimoteControllerSkin
+                } else if manicGame.isPokeDaisyCore && manicGame.gameType != .ds {
+                    if let pokeDaisySkin = Database.realm.objects(Skin.self).where({
+                        if manicGame.gameType == .gb {
+                            return $0.identifier == R.Strings.PokeDaisyGBSkinIdentifier
+                        } else if manicGame.gameType == .gbc {
+                            return $0.identifier == R.Strings.PokeDaisyGBCSkinIdentifier
+                        } else {
+                            return $0.identifier == R.Strings.PokeDaisyGBASkinIdentifier
+                        }
+                    }).first,
+                       let pokeDaisyControllerSkin = pokeDaisySkin.controllerSkin {
+                        controllerView.controllerSkin = pokeDaisyControllerSkin
+                    } else {
+                        controllerView.controllerSkin = controllerSkin
+                    }
                 } else {
                     controllerView.controllerSkin = controllerSkin
                 }
@@ -2485,6 +2734,10 @@ extension PlayViewController {
             }
         }
         
+#if os(tvOS)
+        // Apple TV has no flex skin; always use the preferred (default `_TV`) skin.
+        setPreferredSkin()
+#else
         if manicGame.forceFullSkin {
             // Full-screen flex skin.
             let realm = Database.realm
@@ -2505,6 +2758,7 @@ extension PlayViewController {
         } else {
             setPreferredSkin()
         }
+#endif
         
         //Set Skin Sound Effects
         controllerView.enableSkinSoundEffects = Settings.defalut.getExtraBool(key: ExtraKey.skinSoundEffects.rawValue) ?? true
@@ -2527,10 +2781,15 @@ extension PlayViewController {
         //更新J2ME画面
         updateJ2MEView()
         updateRuffleView()
+        updatePCSX2View()
         
+        updatePSVView()
         if controllerView.isIncludeSwitch {
             controllerView.updateSwitchState(skinSwitchBindDatas)
         }
+#if os(tvOS)
+        applyTVHideSkinVisibility()
+#endif
     }
     
     /// Azahar / Citra / Wii motion rotation: 0 portrait, 1 landscapeLeft, 2 upside down, 3 landscapeRight.
@@ -2550,7 +2809,7 @@ extension PlayViewController {
             return "3"
         }
     }
-
+    
     private func updateMotionRotation() {
         let value = Self.motionRotationValue()
         if manicGame.isAzahar3DS {
@@ -2567,9 +2826,11 @@ extension PlayViewController {
             )
         }
     }
-
+    
     /// Rotate to the orientation selected in game options.
     private func startOrientation() {
+        // Apple TV has a fixed landscape display.
+#if !os(tvOS)
         func requestForcedOrientation() {
             if #available(iOS 16.0, tvOS 16.0, *) {
                 setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -2588,7 +2849,7 @@ extension PlayViewController {
                 }
             }
         }
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, tvOS 26.0, *) {
             // iOS 26 requires the allowed mask to include the requested orientation first.
             setOrientationConfig()
             requestForcedOrientation()
@@ -2596,6 +2857,7 @@ extension PlayViewController {
             requestForcedOrientation()
             setOrientationConfig()
         }
+#endif
     }
     
     /// Apply the in-game orientation lock via AppDelegate.orientation.
@@ -2633,8 +2895,10 @@ extension PlayViewController {
         }
     }
     
-    /// 更新震感
+    /// Update haptic feedback
     private func updateHaptic() {
+        // No touch controls or haptics on Apple TV.
+#if !os(tvOS)
         switch manicGame.haptic {
         case .off:
             controllerView.isButtonHapticFeedbackEnabled = false
@@ -2660,12 +2924,15 @@ extension PlayViewController {
         }
         
         triggerProView?.hapticType = manicGame.haptic
+#endif
     }
     
     /// iOS 27 connects the noninteractive external scene only after this registration.
     /// Older systems still create it automatically and go through AppDelegate.
-    @available(iOS 27.0, *)
+    @available(iOS 27.0, tvOS 27.0, *)
     private func registerAirPlayScene() {
+        // No AirPlay external scene on Apple TV.
+#if !os(tvOS)
         guard airPlaySceneRegistration == nil else { return }
         let configuration = UISceneConfiguration(name: "External Configuration")
         configuration.delegateClass = ExternalSceneDelegate.self
@@ -2673,22 +2940,27 @@ extension PlayViewController {
         let registration = registerSceneAccessory(accessory)
         registration.isEnabled = true
         airPlaySceneRegistration = registration
+#endif
     }
     
-    @available(iOS 27.0, *)
+    @available(iOS 27.0, tvOS 27.0, *)
     private func unregisterAirPlayScene() {
+#if !os(tvOS)
         guard let registration = airPlaySceneRegistration as? UISceneAccessoryRegistration else { return }
         unregisterSceneAccessory(registration)
         airPlaySceneRegistration = nil
+#endif
     }
     
     /// Move the game Metal view onto the AirPlay window, or back onto the phone.
     private func updateAirPlay() {
+        // No AirPlay external scene on Apple TV.
+#if !os(tvOS)
         if PurchaseManager.isMember, Settings.defalut.airPlay, ExternalSceneDelegate.isAirPlaying {
             if let airPlayViewController = ExternalSceneDelegate.airPlayViewController, let gameMetalView {
                 gameMetalView.removeFromSuperview()
                 var dimensions = emulatorCore?.deltaCore.videoFormat.dimensions ?? CGSize(width: 480, height: 360)
-                if manicGame.gameType == .ds || manicGame.gameType == ._3ds {
+                if manicGame.gameType == .ds || manicGame.gameType == ._3ds || manicGame.isPokeDaisyCore {
                     dimensions.height = dimensions.height/2
                 }
                 if manicGame.isCitra3DS, let hostingWindow {
@@ -2704,12 +2976,16 @@ extension PlayViewController {
                 view.insertSubview(gameMetalView, belowSubview: controllerView)
                 updateLibretroViews()
                 updateCitra3DSViews()
+                updatePCSX2View()
                 updateNDSCursor()
+                updatePSVView()
             }
         }
+#endif
     }
     
     private func updateShortcuts() {
+#if !os(tvOS)
         if let controllerSkin = controllerView.controllerSkin as? ControllerSkin {
             shortcutsButtonContainer.updateControllerSkin(controllerSkin,
                                                           beginLongPress: { [weak self] input in
@@ -2723,14 +2999,20 @@ extension PlayViewController {
                                     didDeactivate: input)
             })
         }
+#endif
     }
     
     private func updateCitra3DSViews() {
-#if !SIMULATOR
+#if !SIMULATOR && !os(tvOS)
         guard manicGame.isCitra3DS else { return }
         guard let controllerSkin = controllerView.controllerSkin as? ControllerSkin else { return }
         guard let hostingWindow, let frames = controllerSkin.getFrames(window: hostingWindow) else { return }
-        guard let touchGameViewFrame = frames.touchGameViewFrame else { return }
+        let screens: (top: CGRect, bottom: CGRect)
+        if let touchGameViewFrame = frames.touchGameViewFrame {
+            screens = (frames.mainGameViewFrame, touchGameViewFrame)
+        } else {
+            screens = Self.singleSkinScreenRects(main: frames.mainGameViewFrame, game: manicGame)
+        }
         
         Log.debug("更新3DS视图 frames:\(frames)")
         if let gameMetalView {
@@ -2755,8 +3037,8 @@ extension PlayViewController {
             citraCore?.start(withGameURL: manicGame.romUrl,
                              metalView: gameMetalView as! MTKView,
                              metalViewFrame: frames.skinFrame,
-                             topRect: frames.mainGameViewFrame,
-                             bottomRect: touchGameViewFrame,
+                             topRect: screens.top,
+                             bottomRect: screens.bottom,
                              mute: !manicGame.volume,
                              resolution: manicGame.resolution,
                              jit: jitEnable,
@@ -2816,6 +3098,9 @@ extension PlayViewController {
         } else if manicGame.gameType == .wii {
             // Empty overlay falls through to CocoaView POINTER (Wii IR).
             controllerView.allowTapThroughIfButtonNotHit = true
+        } else if manicGame.isPokeDaisyCore {
+            controllerView.allowTapThroughIfButtonNotHit = true
+            controllerView.allowTouchScreen = false
         } else if manicGame.libretroCore == .Bismuth {
             // Taps that miss a skin button reach the core as a pointer: Bismuth fires the Zapper there.
             controllerView.allowTapThroughIfButtonNotHit = true
@@ -2824,21 +3109,26 @@ extension PlayViewController {
         if let gameMetalView {
             if gameMetalView.superview == view {
                 gameMetalView.snp.remakeConstraints { make in
-                    if self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS {
-                        if let dualScreenViewFrame = getDualScreenViewFrame() {
-                            make.left.equalTo(dualScreenViewFrame.minX)
-                            make.top.equalTo(dualScreenViewFrame.minY)
-                            make.width.equalTo(dualScreenViewFrame.width)
-                            make.height.equalTo(dualScreenViewFrame.height)
+                    self.pinGamePicture(make) {
+                        if self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS || self.manicGame.isPokeDaisyCore {
+                            if let dualScreenViewFrame = self.getDualScreenViewFrame() {
+                                make.left.equalTo(dualScreenViewFrame.minX)
+                                make.top.equalTo(dualScreenViewFrame.minY)
+                                make.width.equalTo(dualScreenViewFrame.width)
+                                make.height.equalTo(dualScreenViewFrame.height)
+                            } else {
+                                make.edges.equalTo(self.controllerView)
+                            }
                         } else {
-                            make.edges.equalTo(controllerView)
+                            make.edges.equalTo(self.gameView)
                         }
-                    } else {
-                        make.edges.equalTo(gameView)
                     }
                 }
             }
             updateDualScreenViews()
+#if os(tvOS)
+            updateTVCursor()
+#endif
         } else {
             DispatchQueue.main.asyncAfter(delay: 0.35) { [weak self] in
                 guard let self = self else { return }
@@ -2870,20 +3160,25 @@ extension PlayViewController {
                 guard let gameMetalView else { return }
                 self.view.insertSubview(gameMetalView, belowSubview: controllerView)
                 gameMetalView.snp.makeConstraints { make in
-                    if self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS {
-                        if let dualScreenViewFrame = self.getDualScreenViewFrame() {
-                            make.left.equalTo(dualScreenViewFrame.minX)
-                            make.top.equalTo(dualScreenViewFrame.minY)
-                            make.width.equalTo(dualScreenViewFrame.width)
-                            make.height.equalTo(dualScreenViewFrame.height)
+                    self.pinGamePicture(make) {
+                        if self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS || self.manicGame.isPokeDaisyCore {
+                            if let dualScreenViewFrame = self.getDualScreenViewFrame() {
+                                make.left.equalTo(dualScreenViewFrame.minX)
+                                make.top.equalTo(dualScreenViewFrame.minY)
+                                make.width.equalTo(dualScreenViewFrame.width)
+                                make.height.equalTo(dualScreenViewFrame.height)
+                            } else {
+                                make.edges.equalTo(self.controllerView)
+                            }
                         } else {
-                            make.edges.equalTo(self.controllerView)
+                            make.edges.equalTo(self.gameView)
                         }
-                    } else {
-                        make.edges.equalTo(self.gameView)
                     }
                 }
                 gameMetalView.isHidden = true
+#if os(tvOS)
+                self.updateTVCursor()
+#endif
                 if let corePath = self.manicGame.libretroCorePath {
                     var compltion: (([AnyHashable: Any]?)-> Void)? = nil
                     if manicGame.isAzahar3DS {
@@ -2892,6 +3187,7 @@ extension PlayViewController {
                             guard let self else { return }
                             LibretroCore.sharedInstance().registerAzaharKeyboard { [weak self] config in
                                 guard let self else { return }
+#if !os(tvOS)
                                 self.pauseEmulationIfNeed()
                                 ThreeDSKeyboardView.showForAzahar(config: config,
                                                                   tapAction: { [weak self] buttonType, text in
@@ -2900,6 +3196,7 @@ extension PlayViewController {
                                     LibretroCore.sharedInstance().inputAzaharKeyboard(text, buttonType: buttonType)
                                     self.resumeEmulationAndHandleAudio()
                                 })
+#endif
                             }
                         }
                     } else if manicGame.gameType == .symbian {
@@ -2973,7 +3270,9 @@ extension PlayViewController {
         if let gameMetalView {
             if gameMetalView.superview == view {
                 gameMetalView.snp.remakeConstraints { make in
-                    make.edges.equalTo(gameView)
+                    self.pinGamePicture(make) {
+                        make.edges.equalTo(self.gameView)
+                    }
                 }
             }
         } else {
@@ -2982,7 +3281,9 @@ extension PlayViewController {
             guard let gameMetalView else { return }
             self.view.insertSubview(gameMetalView, belowSubview: controllerView)
             gameMetalView.snp.makeConstraints { make in
-                make.edges.equalTo(self.gameView)
+                self.pinGamePicture(make) {
+                    make.edges.equalTo(self.gameView)
+                }
             }
             gameMetalView.isHidden = true
             
@@ -3022,7 +3323,9 @@ extension PlayViewController {
         if let gameMetalView {
             if gameMetalView.superview == view {
                 gameMetalView.snp.remakeConstraints { make in
-                    make.edges.equalTo(gameView)
+                    self.pinGamePicture(make) {
+                        make.edges.equalTo(self.gameView)
+                    }
                 }
             }
         } else {
@@ -3034,7 +3337,9 @@ extension PlayViewController {
             guard let gameMetalView else { return }
             self.view.insertSubview(gameMetalView, belowSubview: controllerView)
             gameMetalView.snp.makeConstraints { make in
-                make.edges.equalTo(self.gameView)
+                self.pinGamePicture(make) {
+                    make.edges.equalTo(self.gameView)
+                }
             }
             gameMetalView.isHidden = true
             
@@ -3098,23 +3403,27 @@ extension PlayViewController {
         if let gameMetalView {
             if gameMetalView.superview == view {
                 gameMetalView.snp.remakeConstraints { make in
-                    make.edges.equalTo(gameView)
+                    self.pinGamePicture(make) {
+                        make.edges.equalTo(self.gameView)
+                    }
                 }
             }
         } else {
             controllerView.allowTapThroughIfButtonNotHit = true
-
+            
             FLASHEmulatorBridge.shared.reloadKeyMapping(from: manicGame)
-
+            
             let ruffleView = RuffleView()
             gameMetalView = ruffleView
             guard let gameMetalView else { return }
             self.view.insertSubview(gameMetalView, belowSubview: controllerView)
             gameMetalView.snp.makeConstraints { make in
-                make.edges.equalTo(self.gameView)
+                self.pinGamePicture(make) {
+                    make.edges.equalTo(self.gameView)
+                }
             }
             gameMetalView.isHidden = true
-
+            
             ruffleView.didFinishedInit = { [weak self] in
                 guard let self else { return }
                 self.ruffleCore?.openFile(filePath: self.manicGame.romUrl.path, savePath: self.manicGame.gameSaveUrl.path)
@@ -3128,24 +3437,277 @@ extension PlayViewController {
         }
     }
     
+    private func updatePCSX2View() {
+        guard let pcsx2Core else { return }
+        if let gameMetalView {
+            if gameMetalView.superview == view {
+                gameMetalView.snp.remakeConstraints { make in
+                    self.pinGamePicture(make) {
+                        make.edges.equalTo(self.gameView)
+                    }
+                }
+            }
+        } else {
+            let pcsx2View = pcsx2Core.makeGameView()
+            gameMetalView = pcsx2View
+            view.insertSubview(pcsx2View, belowSubview: controllerView)
+            pcsx2View.snp.makeConstraints { make in
+                self.pinGamePicture(make) {
+                    make.edges.equalTo(self.gameView)
+                }
+            }
+        }
+        startPCSX2IfNeeded()
+    }
+    
+    /// PCSX2 boots into a laid-out view inside a window, so the first boot waits until the play view is on screen.
+    /// A failed start leaves the flag clear, so the next skin update can try again.
+    private func startPCSX2IfNeeded() {
+        guard !didStartPCSX2, let pcsx2Core, let gameMetalView, gameMetalView.window != nil else { return }
+        view.layoutIfNeeded()
+        // The JIT path stays wired for the VIF/GS recompilers but only opens once PS2 is listed in `supportJit`.
+        let jit = manicGame.supportJit && manicGame.jit && LibretroCore.jitAvailable() && !manicGame.safeMode
+        let started = pcsx2Core.start(withGameURL: manicGame.romUrl,
+                                      view: gameMetalView,
+                                      mute: !manicGame.volume,
+                                      speed: 1,
+                                      jit: jit,
+                                      onStarted: { [weak self] in
+            guard let self else { return }
+            self.updateFastforward(speed: self.manicGame.speed)
+            self.updateAudio()
+            if let loadSaveState = self.loadSaveState {
+                DispatchQueue.main.asyncAfter(delay: 3, execute: { [weak self] in
+                    guard let self else { return }
+                    self.loadState(loadSaveState)
+                })
+            }
+        }, onError: { [weak self] message in
+            self?.didStartPCSX2 = false
+            UIView.makeAlert(detail: R.string.localizable.ps2StartFailed(message),
+                             detailAlignment: .left,
+                             cancelTitle: R.string.localizable.confirmTitle())
+        })
+        didStartPCSX2 = started
+    }
+    
+    /// Pins the Vita picture to the skin game view and lets touches fall through empty skin.
+    private func updatePSVView() {
+        guard let psvCore else { return }
+        controllerView.allowTapThroughIfButtonNotHit = true
+        psvCore.rearTouchEnabled = manicGame.getExtraBool(key: ExtraKey.psvEnableRearTouch.rawValue) ?? false
+        if let gameMetalView {
+            if gameMetalView.superview == view {
+                gameMetalView.snp.remakeConstraints { make in
+                    self.pinGamePicture(make) {
+                        make.edges.equalTo(self.gameView)
+                    }
+                }
+            }
+        } else {
+            let psvView = psvCore.makeGameView()
+            gameMetalView = psvView
+            view.insertSubview(psvView, belowSubview: controllerView)
+            psvView.snp.makeConstraints { make in
+                self.pinGamePicture(make) {
+                    make.edges.equalTo(self.gameView)
+                }
+            }
+        }
+        startPSVIfNeeded()
+    }
+    
+    /// Vita3K boots into a laid-out view inside a window, so the first boot waits until the play view is on screen.
+    private func startPSVIfNeeded() {
+        guard !didStartPSV, let psvCore, let gameMetalView, gameMetalView.window != nil else { return }
+        view.layoutIfNeeded()
+        let jit = manicGame.supportJit && manicGame.jit && LibretroCore.jitAvailable() && !manicGame.safeMode
+        let started = psvCore.start(titleID: manicGame.psvTitleID,
+                                    view: gameMetalView,
+                                    mute: !manicGame.volume,
+                                    jit: jit,
+                                    onStarted: { [weak self] in
+            self?.updateAudio()
+        },                                     onError: { [weak self] message in
+            guard let self else { return }
+            self.didStartPSV = false
+            guard self.psvShownErrors.insert(message).inserted else { return }
+            UIView.makeAlert(detail: R.string.localizable.psvStartFailed(message),
+                             detailAlignment: .left,
+                             cancelTitle: R.string.localizable.confirmTitle())
+        })
+        didStartPSV = started
+    }
+    
+    /// Skinless tvOS picture is centered and sized here. Otherwise `skin` keeps the skin-driven frame.
+    private func pinGamePicture(_ make: ConstraintMaker, skin: () -> Void) {
+#if os(tvOS)
+        if manicGame.tvHideSkin {
+            pinTVPicture(make)
+            return
+        }
+#endif
+        skin()
+    }
+    
+#if os(tvOS)
+    private func applyTVHideSkinVisibility() {
+        let hide = manicGame.tvHideSkin
+        if hide {
+            // Hide the core view before the skin, so DeltaCore's hidden-controller layout cannot flash it.
+            gameViews.forEach { $0.isHidden = true }
+            controllerView.isHidden = true
+        } else {
+            controllerView.isHidden = false
+            gameViews.forEach { $0.isHidden = false }
+            tvPictureContainerSize = .zero
+        }
+    }
+    
+    private func corePictureDimensions() -> CGSize {
+        var dimensions = emulatorCore?.deltaCore.videoFormat.dimensions ?? CGSize(width: 480, height: 360)
+        if dimensions.width > 0, dimensions.height > 0 {
+            if manicGame.gameType == .ds || manicGame.gameType == ._3ds || manicGame.isPokeDaisyCore {
+                dimensions.height = dimensions.height/2
+            }
+            return dimensions
+        }
+        return CGSize(width: 480, height: 360)
+    }
+    
+    /// Height fills the play view. Width follows the AirPlay scaling aspect and may overflow.
+    private func tvPictureSize(container: CGSize,
+                               dimensions: CGSize,
+                               scaling: GameOption.AirPlayScaling) -> CGSize {
+        guard container.width > 1, container.height > 1 else {
+            return CGSize(width: 1, height: 1)
+        }
+        var adjusted = dimensions
+        let longSide = max(adjusted.width, adjusted.height)
+        switch scaling {
+        case .square, .standard, .widescreen:
+            let ratio = scaling.ratio
+            guard ratio.width > 0, ratio.height > 0 else { break }
+            if adjusted.width >= adjusted.height {
+                adjusted = CGSize(width: longSide, height: longSide * ratio.height / ratio.width)
+            } else {
+                adjusted = CGSize(width: longSide * ratio.width / ratio.height, height: longSide)
+            }
+        case .full:
+            if adjusted.width >= adjusted.height {
+                adjusted = CGSize(width: longSide, height: longSide * container.height / container.width)
+            } else {
+                adjusted = CGSize(width: longSide * container.width / container.height, height: longSide)
+            }
+        case .coreProvided:
+            break
+        }
+        guard adjusted.height > 0 else { return container }
+        let scale = container.height / adjusted.height
+        return CGSize(width: adjusted.width * scale, height: container.height)
+    }
+    
+    private func pinTVPicture(_ make: ConstraintMaker) {
+        let size = tvPictureSize(container: view.bounds.size,
+                                 dimensions: corePictureDimensions(),
+                                 scaling: manicGame.tvScaling)
+        make.center.equalToSuperview()
+        make.width.equalTo(size.width)
+        make.height.equalTo(size.height)
+    }
+    
+    private func relayoutTVPicture(updateScreenLayout: Bool = true) {
+        guard !isRelayoutTVPicture else { return }
+        guard manicGame.tvHideSkin, let gameMetalView, gameMetalView.superview == view else { return }
+        let container = view.bounds.size
+        guard container.width > 1, container.height > 1 else { return }
+        guard container != tvPictureContainerSize else { return }
+        isRelayoutTVPicture = true
+        defer { isRelayoutTVPicture = false }
+        tvPictureContainerSize = container
+        gameMetalView.snp.remakeConstraints { make in
+            self.pinTVPicture(make)
+        }
+        if updateScreenLayout {
+            updateDualScreenViews()
+        }
+    }
+    
+    /// Remote-app pointer, same size as the picture. DOS, and Wii keep their own cursor.
+    private func updateTVCursor() {
+        guard manicGame.gameType == .symbian ||
+                manicGame.gameType == .dos ||
+                manicGame.gameType == .wii ||
+                manicGame.gameType == ._3ds ||
+                manicGame.gameType == .ds ||
+                manicGame.isPokeDaisyCore else {
+            tvCursorMode.setCaptureEnabled(false)
+            return
+        }
+        guard let gameMetalView, gameMetalView.superview === view else { return }
+        let cursor = tvCursorView ?? TVCursorView()
+        tvCursorView = cursor
+        view.insertSubview(cursor, aboveSubview: gameMetalView)
+        cursor.snp.remakeConstraints { make in
+            make.edges.equalTo(gameMetalView)
+        }
+        let showHand = manicGame.gameType == .symbian || manicGame.gameType == ._3ds || manicGame.gameType == .ds || manicGame.isPokeDaisyCore
+        cursor.setCursorVisible(showHand)
+        tvCursorMode.setCaptureEnabled(true)
+    }
+#endif
     private func updateDualScreenViews() {
-        guard manicGame.gameType == .ds || manicGame.gameType == ._3ds else { return }
+        guard manicGame.gameType == .ds || manicGame.gameType == ._3ds || manicGame.isPokeDaisyCore else { return }
         let usingShaderPath = Prefference.defalut.getPrefference(kind: .shader,
                                                                  storeKey: .shaderKey(gameId: manicGame.id,
                                                                                       isGlsl: manicGame.supportGlslShaders),
                                                                  bestEfforts: true)?.shaderValue
         let isOriginalShader = usingShaderPath == nil || usingShaderPath == ""
         
-        if ExternalSceneDelegate.isAirPlaying {
+#if os(tvOS)
+        let usesCustomLayout = ExternalSceneDelegate.isAirPlaying || manicGame.tvHideSkin
+#else
+        let usesCustomLayout = ExternalSceneDelegate.isAirPlaying
+#endif
+        if usesCustomLayout {
             guard let hostingWindow else { return }
+#if os(tvOS)
+            let layoutType = manicGame.tvHideSkin ? manicGame.tvLayout : Settings.defalut.airPlayLayout
+#else
             let layoutType = Settings.defalut.airPlayLayout
+#endif
             var layout: String = ""
             let ratio = 0.3
             
-            let scale = isOriginalShader ? hostingWindow.screen.scale : 1.25
+            var scale = isOriginalShader ? hostingWindow.screen.scale : 1.25
+#if os(tvOS)
+            var dimensions: CGSize
+            if manicGame.tvHideSkin {
+                // tvScaling already sized gameMetalView. This buffer is that view, in pixels.
+                view.layoutIfNeeded()
+                guard let gameMetalView else { return }
+                let pointSize = gameMetalView.bounds.size
+                guard pointSize.width > 1, pointSize.height > 1 else { return }
+                dimensions = CGSize(width: pointSize.width * scale, height: pointSize.height * scale)
+                // DeSmuME paints both screens on the CPU into this whole buffer and uploads it every frame.
+                // Cap the long side so repeated layout changes do not keep a full-TV software frame.
+                if manicGame.gameType == .ds, manicGame.defaultCore == 1 {
+                    let maxSide: CGFloat = 1024
+                    let longSide = max(dimensions.width, dimensions.height)
+                    if longSide > maxSide {
+                        let factor = maxSide / longSide
+                        dimensions = CGSize(width: dimensions.width * factor, height: dimensions.height * factor)
+                        scale *= factor
+                    }
+                }
+            } else {
+                dimensions = aiplayScaledDimensions.applying(CGAffineTransform(scaleX: scale, y: scale))
+            }
+#else
             let dimensions = aiplayScaledDimensions.applying(CGAffineTransform(scaleX: scale, y: scale))
+#endif
             let bufferSize = "\(dimensions.width.rounded1()),\(dimensions.height.rounded1())"
-            let bottomRatio = 0.75 //NDS和3DS的bottom屏幕都是3:4
+            let bottomRatio = 0.75 // Bottom screens of NDS and 3DS are both 3:4
             switch layoutType {
             case .embeddedTopLeft, .embeddedTopRight, .embeddedBottomLeft, .embeddedBottomRight:
                 let bottomWidth = dimensions.width*ratio
@@ -3196,7 +3758,15 @@ extension PlayViewController {
                 layout = "\(topX.rounded1()),\(topY.rounded1()),\(topWidth.rounded1()),\(topHeight.rounded1()),\(bottomOrigin.x.rounded1()),\(bottomOrigin.y.rounded1()),\(bottomWidth.rounded1()),\(bottomHeight.rounded1()),\(bufferSize)"
             case .singleScreen:
                 layout = "\(0),\(0),\(dimensions.width.rounded1()),\(dimensions.height.rounded1()),\(0),\(0),\(0),\(0),\(bufferSize)"
-                
+            }
+
+            if manicGame.isPokeDaisyCore && manicGame.gameType != .ds {
+                switch layoutType {
+                case .singleScreen:
+                    LibretroCore.sharedInstance().updateRunningCoreConfigs([SpecialCoreOption.pokedaisy_screen.rawValue: "single"], flush: true)
+                default:
+                    LibretroCore.sharedInstance().updateRunningCoreConfigs([SpecialCoreOption.pokedaisy_screen.rawValue: "dual"], flush: true)
+                }
             }
             
             if manicGame.swapScreen {
@@ -3210,7 +3780,7 @@ extension PlayViewController {
             }
             
             Log.debug(">>>>>传入核心的Layout:\(layout)")
-            if manicGame.gameType == .ds {
+            if manicGame.gameType == .ds && !manicGame.isPokeDaisyCore {
                 LibretroCore.sharedInstance().setNDSCustomLayout(layout)
             } else if manicGame.isAzahar3DS {
                 LibretroCore.sharedInstance().set3DSCustomLayout(layout)
@@ -3222,10 +3792,12 @@ extension PlayViewController {
                     citraCore?.updateViews(topRect: topRect,
                                            bottomRect: bottomRect, isAirPlay: true)
                 }
+            } else if manicGame.isPokeDaisyCore {
+                LibretroCore.sharedInstance().setPokeDaisyCustomLayout(layout)
             }
             let params = (manicGame.swapScreen ? (layout.components(separatedBy: ",")[0...3]) : (layout.components(separatedBy: ",")[4...7])).compactMap({ $0.cgFloat() })
             if params.count == 4 {
-                if manicGame.gameType == .ds {
+                if manicGame.gameType == .ds && !manicGame.isPokeDaisyCore {
                     DSEmulatorBridge.shared.touchInputFrame = CGRect(x: params[0], y: params[1], width: params[2], height: params[3]).applying(CGAffineTransform(scaleX: 1/scale, y: 1/scale))
                 } else if manicGame.isAzahar3DS {
                     AzaharEmulatorBridge.shared.touchInputFrame = CGRect(x: params[0], y: params[1], width: params[2], height: params[3]).applying(CGAffineTransform(scaleX: 1/scale, y: 1/scale))
@@ -3239,9 +3811,13 @@ extension PlayViewController {
             guard let libretroViewFrame = getDualScreenViewFrame() else { return }
             
             if manicGame.isCitra3DS {
-                guard let touchGameViewFrame = frames.touchGameViewFrame else { return }
-                citraCore?.updateViews(topRect: frames.mainGameViewFrame,
-                                       bottomRect: touchGameViewFrame)
+                if let touchGameViewFrame = frames.touchGameViewFrame {
+                    citraCore?.updateViews(topRect: frames.mainGameViewFrame,
+                                           bottomRect: touchGameViewFrame)
+                } else {
+                    let screens = Self.singleSkinScreenRects(main: frames.mainGameViewFrame, game: manicGame)
+                    citraCore?.updateViews(topRect: screens.top, bottomRect: screens.bottom)
+                }
                 return
             }
             
@@ -3250,7 +3826,7 @@ extension PlayViewController {
             var layout = ""
             let absX = abs(skinframe.minX - libretroViewFrame.minX)
             let absY = abs(skinframe.minY - libretroViewFrame.minY)
-            let scale = isOriginalShader ? hostingWindow.screen.scale : 1.25
+            var scale = manicGame.isPokeDaisyCore ? 1 : (isOriginalShader ? hostingWindow.screen.scale : 1.25)
             let scaleTransform = CGAffineTransform(scaleX: scale, y: scale)
             var touchGameViewFrame = CGRect.zero
             if var bottomFrame = frames.touchGameViewFrame {
@@ -3271,20 +3847,35 @@ extension PlayViewController {
                     layout = "\(scaleTopFrame.minX.rounded1()),\(scaleTopFrame.minY.rounded1()),\(scaleTopFrame.width.rounded1()),\(scaleTopFrame.height.rounded1()),\(scaleBottomFrame.minX.rounded1()),\(scaleBottomFrame.minY.rounded1()),\(scaleBottomFrame.width.rounded1()),\(scaleBottomFrame.height.rounded1()),\(bufferframe.width.rounded1()),\(bufferframe.height.rounded1())"
                 }
                 Log.debug("[updateDualScreenViews]\n skinframes: \(frames)\n libretroViewFrame: \(libretroViewFrame)\n topFrame: \(topFrame)\n bottomFrame: \(bottomFrame)\n absX: \(absX)\n absY: \(absY)\n scale: \(scale)\n scaleTopFrame: \(scaleTopFrame)\n scaleBottomFrame: \(scaleBottomFrame)\n layout:  \(layout)")
+                if manicGame.isPokeDaisyCore && manicGame.gameType != .ds {
+                    LibretroCore.sharedInstance().updateRunningCoreConfigs([SpecialCoreOption.pokedaisy_screen.rawValue: "dual"], flush: true)
+                }
             } else {
-                //单屏幕
+                // Main screen stays the full buffer. Only the next four values place or hide the secondary screen.
                 let bufferframe = libretroViewFrame.applying(scaleTransform)
-                
-                layout = "\(max(bufferframe.minX, 0).rounded1()),\(max(bufferframe.minY, 0).rounded1()),\(bufferframe.width.rounded1()),\(bufferframe.height.rounded1()),\(0),\(0),\(0),\(0),\(bufferframe.width.rounded1()),\(bufferframe.height.rounded1())"
+                let bufferWidth = bufferframe.width.rounded1()
+                let bufferHeight = bufferframe.height.rounded1()
+                let screens = Self.singleSkinScreenRects(main: CGRect(x: 0, y: 0, width: bufferWidth, height: bufferHeight),
+                                                         game: manicGame)
+                func layoutRect(_ rect: CGRect) -> String {
+                    "\(rect.minX.rounded1()),\(rect.minY.rounded1()),\(rect.width.rounded1()),\(rect.height.rounded1())"
+                }
+                layout = "\(layoutRect(screens.top)),\(layoutRect(screens.bottom)),\(bufferWidth),\(bufferHeight)"
+                touchGameViewFrame = screens.bottom.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
                 Log.debug("[updateDualScreenViews]\n skinframes: \(frames)\n libretroViewFrame: \(libretroViewFrame)\n scale: \(scale)\n bufferframe: \(bufferframe)\n layout: \(layout)")
+                if manicGame.isPokeDaisyCore && manicGame.gameType != .ds {
+                    LibretroCore.sharedInstance().updateRunningCoreConfigs([SpecialCoreOption.pokedaisy_screen.rawValue: "single"], flush: true)
+                }
             }
             
-            if manicGame.gameType == .ds {
+            if manicGame.gameType == .ds && !manicGame.isPokeDaisyCore {
                 LibretroCore.sharedInstance().setNDSCustomLayout(layout)
                 DSEmulatorBridge.shared.touchInputFrame = touchGameViewFrame
             } else if manicGame.isAzahar3DS {
                 LibretroCore.sharedInstance().set3DSCustomLayout(layout)
                 AzaharEmulatorBridge.shared.touchInputFrame = touchGameViewFrame
+            } else if manicGame.isPokeDaisyCore {
+                LibretroCore.sharedInstance().setPokeDaisyCustomLayout(layout)
             }
         }
     }
@@ -3325,6 +3916,21 @@ extension PlayViewController {
                 ruffleCore.save(to: manicGame.gameSaveUrl.path) { _ in finish() }
             } else {
                 finish()
+            }
+        } else if let pcsx2Core {
+            // Stop before releasing the view: shutdown flushes memory cards and joins the GS thread that draws into it.
+            pcsx2Core.stop()
+            gameMetalView = nil
+            DispatchQueue.main.asyncAfter(delay: 0.5) {
+                self.dismiss(animated: true)
+            }
+        } else if let psvCore {
+            psvCore.stop()
+            gameMetalView = nil
+            didStartPSV = false
+            psvShownErrors.removeAll()
+            DispatchQueue.main.asyncAfter(delay: 0.5) {
+                self.dismiss(animated: true)
             }
         }
     }
@@ -3453,6 +4059,8 @@ extension PlayViewController {
             let option = "\(320*scale)x\(200*scale)"
             LibretroCore.sharedInstance().updateRunningCoreConfigs(["prboom-resolution": option], flush: true)
             LibretroCore().reload(byKeepState: true)
+        } else if manicGame.gameType == .ps2 {
+            PS2CoreSettings.applyResolution(resolution)
         }
     }
     
@@ -3463,7 +4071,7 @@ extension PlayViewController {
             LibretroCore.sharedInstance().reload()
             updateFilter()
             if manicGame.gameType == .wii {
-               updateWiiController()
+                updateWiiController()
             }
         } else if manicGame.isJGenesisCore {
             jGenesisCore?.reset()
@@ -3478,15 +4086,20 @@ extension PlayViewController {
             }
         } else if manicGame.isRuffleCore {
             ruffleCore?.reset()
+        } else if let pcsx2Core {
+            pcsx2Core.reset()
         }
     }
     
     private func saveSnapShot() {
+        // Apple TV has no photo library.
+#if !os(tvOS)
         snapShot(completion: { images in
             if let images {
                 PhotoSaver.save(images: images)
             }
         })
+#endif
     }
     
     private func snapShot(completion: (([UIImage]?) -> Void)? = nil) {
@@ -3503,7 +4116,9 @@ extension PlayViewController {
                         completion?(nil)
                         return
                     }
-                    if (self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS),
+                    if (self.manicGame.gameType == .ds ||
+                        self.manicGame.isAzahar3DS ||
+                        self.manicGame.isPokeDaisyCore),
                        let images = self.snapShotForDualScreen(source: image) {
                         completion?(images)
                     } else {
@@ -3525,6 +4140,12 @@ extension PlayViewController {
             }
         } else if manicGame.isRuffleCore {
             if let image = ruffleCore?.snapShot() {
+                completion?([image])
+            } else {
+                completion?(nil)
+            }
+        } else if manicGame.isPCSX2Core || manicGame.isPSVCore {
+            if let image = gameMetalView?.asImage() {
                 completion?([image])
             } else {
                 completion?(nil)
@@ -3791,8 +4412,6 @@ extension PlayViewController {
             if !hideIcon {
                 let image: UIImage?
                 image = R.image.trophy_gold()
-                //                image = R.image.trophy_silver()
-                //                image = R.image.trophy_bronze()
                 let icon = UIImageView(image: image)
                 icon.contentMode = .scaleAspectFit
                 contentView.addSubview(icon)
@@ -3962,6 +4581,8 @@ extension PlayViewController {
     }
     
     private func updateTriggerPro(showToast: Bool = false) {
+        // TriggerPro overlays touch buttons, which Apple TV does not have.
+#if !os(tvOS)
         guard !isHardcoreMode else {
             if showToast {
                 UIView.makeToast(message: R.string.localizable.notAllowHardcore())
@@ -4027,6 +4648,7 @@ extension PlayViewController {
         if showToast {
             UIView.makeToast(message: R.string.localizable.disableTriggerPro())
         }
+#endif
     }
     
     private func updateFastforward(speed: GameOption.FastForwardSpeed) {
@@ -4090,6 +4712,19 @@ extension PlayViewController {
                 ruffleCore?.fastForward(speed: 5)
             case .five:
                 ruffleCore?.fastForward(speed: 7)
+            }
+        } else if let pcsx2Core {
+            switch speed {
+            case .one:
+                pcsx2Core.setSpeed(1.0)
+            case .two:
+                pcsx2Core.setSpeed(1.5)
+            case .three:
+                pcsx2Core.setSpeed(3)
+            case .four:
+                pcsx2Core.setSpeed(5)
+            case .five:
+                pcsx2Core.setSpeed(7)
             }
         } else if manicGame.isCitra3DS {
             let bridge = ThreeDSEmulatorBridge.shared
@@ -4226,7 +4861,9 @@ extension PlayViewController {
             guard let self else { return }
             LibretroCore.sharedInstance().snapshot { [weak self] image in
                 guard let self else { return }
-                if (self.manicGame.gameType == .ds || self.manicGame.isAzahar3DS),
+                if (self.manicGame.gameType == .ds ||
+                    self.manicGame.isAzahar3DS ||
+                    self.manicGame.isPokeDaisyCore),
                    let i = image,
                    let resultImage = self.snapShotForDualScreen(topOnly: true, source: i)?.first {
                     completion?(resultImage)
@@ -4286,9 +4923,9 @@ extension PlayViewController {
         
         //If no fastforward, try using slow motion.
         if self.manicGame.speed == .one,
-            let slowMotionSpeedRawValue = self.manicGame.getExtraInt(key: ExtraKey.slowMotionSpeed.rawValue),
+           let slowMotionSpeedRawValue = self.manicGame.getExtraInt(key: ExtraKey.slowMotionSpeed.rawValue),
            let slowMotionSpeed = GameOption.SlowMotionSpeed(rawValue: slowMotionSpeedRawValue),
-            slowMotionSpeed != .off {
+           slowMotionSpeed != .off {
             self.updateSlowMotion(speed: slowMotionSpeed)
         } else {
             self.updateSlowMotion(speed: GameOption.SlowMotionSpeed.off)
@@ -4314,6 +4951,43 @@ extension PlayViewController {
         LibretroCore.sharedInstance().setWiiController(controllerType)
         WiiEmulatorBridge.shared.controllerType = controllerType
     }
+
+    /// Holds Dolphin's shake buttons long enough for a few EmulateShake cycles, then releases them.
+    private static var wiiShakeRelease: DispatchWorkItem?
+
+    private func sendShakeAction() {
+        guard manicGame.gameType == .wii else { return }
+        let raw = manicGame.getExtraInt(key: ExtraKey.wiiController.rawValue) ?? 0
+        let controllerType = LibretroWiiController(rawValue: raw) ?? .classicPro
+        guard controllerType.supportsSimulatedShake else {
+            UIView.makeToast(message: R.string.localizable.shakeActionUnsupported(Self.simulatedShakeControllerNames))
+            return
+        }
+        // L2 is the expression Dolphin currently binds. R2 is the published Shake Wiimote descriptor.
+        let buttons: [LibretroButton] = [.L2, .R2]
+        let core = LibretroCore.sharedInstance()
+        buttons.forEach { core.press($0, playerIndex: 0) }
+        Self.wiiShakeRelease?.cancel()
+        let work = DispatchWorkItem {
+            buttons.forEach { core.release($0, playerIndex: 0) }
+        }
+        Self.wiiShakeRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        UIView.makeToast(message: R.string.localizable.shakeAction())
+    }
+
+    /// Menu names of the controller types whose Dolphin device binds shake.
+    private static var simulatedShakeControllerNames: String {
+        let types: [LibretroWiiController] = [
+            .wiimote, .wiimoteSideways, .wiimoteNunchuk,
+            .wiimoteMotionPlus, .wiimoteMotionPlusSideways, .wiimoteMotionPlusNunchuk
+        ]
+        return types.compactMap { type -> String? in
+            let index = type.rawValue
+            guard R.Strings.WiiControllers.indices.contains(index) else { return nil }
+            return R.Strings.WiiControllers[index]
+        }.joined(separator: "、")
+    }
 }
 
 //MARK: GameViewControllerDelegate代理
@@ -4323,6 +4997,17 @@ extension PlayViewController: GameViewControllerDelegate {
         if SheetProvider.find(identifier: R.Strings.PlayPurchaseAlertIdentifier).count > 0 {
             return false
         }
+#if os(tvOS)
+        return (GameOptionsView.hasShownInstance ||
+                GameInfoView.hasShownInstance ||
+                CheatCodeListView.hasShownInstance ||
+                ShaderListView.hasShownInstance ||
+                ControllersSettingView.hasShownInstance ||
+                ASWebView.hasShownInstance ||
+                SkinSettingsView.hasShownInstance ||
+                RetroAchievementListView.hasShownInstance ||
+                CheevosPopupView.hasShownInstance) ? false : true
+#else
         return (GameOptionsView.hasShownInstance ||
                 GameInfoView.hasShownInstance ||
                 CheatCodeListView.hasShownInstance ||
@@ -4335,6 +5020,7 @@ extension PlayViewController: GameViewControllerDelegate {
                 CheevosPopupView.hasShownInstance ||
                 GameplayManualsView.hasShownInstance ||
                 J2MESettingView.hasShownInstance) ? false : true
+#endif
     }
     
 }
@@ -4343,6 +5029,14 @@ extension PlayViewController: GameViewControllerDelegate {
 extension PlayViewController {
     static var isGaming: Bool { currentPlayViewController != nil }
     
+#if os(tvOS)
+    /// Siri Remote Menu is delivered only as UIPress in `ManicApplication.sendEvent`.
+    /// Call from there after dropping the press so UIKit cannot dismiss this presented controller.
+    static func handleTVSystemMenuPress() {
+        currentPlayViewController?.handleGameInput("menu")
+    }
+#endif
+    
     /// Playing and the core is not paused. Pause (GameOptions, etc.) yields FocusKit instead of cores.
     static var isEmulationActive: Bool {
         guard let currentPlayViewController else { return false }
@@ -4350,19 +5044,54 @@ extension PlayViewController {
     }
     
     static func refreshExternalInputSink() {
+        // The Remote app pad mode depends on the sink, including the early returns below.
+        defer {
+#if os(tvOS)
+            MFiGameController.updateRemoteAppDpadReporting()
+#endif
+        }
+        // Capture owns the controller. The mapping page itself stays on FocusKit so it can be dismissed.
         if ControllerMappingViewController.isCapturingInput {
+#if os(tvOS)
+            currentPlayViewController?.tvCursorMode.suspendForInactiveSink()
+#endif
             ExternalInputDispatch.sink = .mapping
             FocusSystem.shared.isEnabled = false
+#if os(tvOS)
+            TVCursorView.endActiveTouch()
+#endif
+            return
+        }
+        if ControllerMappingViewController.isShowing {
+#if os(tvOS)
+            currentPlayViewController?.tvCursorMode.suspendForInactiveSink()
+#endif
+            ExternalInputDispatch.sink = .focusKit
+            FocusSystem.shared.isEnabled = true
+#if os(tvOS)
+            TVCursorView.endActiveTouch()
+#endif
             return
         }
         if isEmulationActive {
             ExternalInputDispatch.sink = .gameplay
             FocusSystem.shared.isEnabled = false
             FocusSystem.shared.userDidTouchScreen()
+#if os(tvOS)
+            currentPlayViewController?.tvCursorMode.resumeAfterActiveSink()
+#endif
         } else {
+#if os(tvOS)
+            currentPlayViewController?.tvCursorMode.suspendForInactiveSink()
+#endif
             ExternalInputDispatch.sink = .focusKit
             FocusSystem.shared.isEnabled = true
         }
+#if os(tvOS)
+        if ExternalInputDispatch.sink != .gameplay {
+            TVCursorView.endActiveTouch()
+        }
+#endif
     }
     
     static var enableAirplay: Bool {
@@ -4406,18 +5135,18 @@ extension PlayViewController {
         }
         return nil
     }
-
+    
     static var ruffleView: RuffleView? {
         if let currentPlayViewController {
             return currentPlayViewController.ruffleCore
         }
         return nil
     }
-
+    
     static func reloadRuffleKeyMapping(for game: Game) {
         reloadRuffleKeyMapping(for: [game])
     }
-
+    
     static func reloadRuffleKeyMapping(for games: [Game]) {
         guard let currentPlayViewController,
               let game = games.first(where: { $0.id == currentPlayViewController.manicGame.id }) else { return }
@@ -4469,6 +5198,63 @@ extension PlayViewController {
         }
     }
     
+    static func updateTVHideSkin() {
+#if os(tvOS)
+        currentPlayViewController?.updateSkin()
+#endif
+    }
+    
+    static func updateTVScaling() {
+#if os(tvOS)
+        guard let currentPlayViewController, currentPlayViewController.manicGame.tvHideSkin else { return }
+        currentPlayViewController.tvPictureContainerSize = .zero
+        currentPlayViewController.relayoutTVPicture()
+#endif
+    }
+    
+    static func updateTVLayout() {
+#if os(tvOS)
+        guard let currentPlayViewController, currentPlayViewController.manicGame.tvHideSkin else { return }
+        currentPlayViewController.updateDualScreenViews()
+#endif
+    }
+
+    static func updateDualScreenViews() {
+        currentPlayViewController?.updateDualScreenViews()
+    }
+
+    /// The main rect fills `main`. The secondary rect is only its size and corner inside that area, or empty when hidden.
+    /// `swapScreen` exchanges the two rects in the layout string.
+    private static func singleSkinScreenRects(main: CGRect, game: Game) -> (top: CGRect, bottom: CGRect) {
+        let secondary: CGRect
+        if game.dualScreenCorner == .hidden {
+            secondary = .zero
+        } else {
+            let width = (main.width * game.dualScreenSize.scale).rounded1()
+            let height = (main.height * game.dualScreenSize.scale).rounded1()
+            let maxX = main.minX + main.width - width
+            let maxY = main.minY + main.height - height
+            let origin: CGPoint
+            switch game.dualScreenCorner {
+            case .bottomRight:
+                origin = CGPoint(x: maxX, y: maxY)
+            case .bottomLeft:
+                origin = CGPoint(x: main.minX, y: maxY)
+            case .topRight:
+                origin = CGPoint(x: maxX, y: main.minY)
+            case .topLeft:
+                origin = CGPoint(x: main.minX, y: main.minY)
+            case .hidden:
+                origin = .zero
+            }
+            secondary = CGRect(x: origin.x.rounded1(), y: origin.y.rounded1(), width: width, height: height)
+        }
+        if game.swapScreen {
+            return (secondary, main)
+        }
+        return (main, secondary)
+    }
+    
     static func pauseEmulationIfNeed() {
         if let currentPlayViewController {
             currentPlayViewController.pauseEmulationIfNeed()
@@ -4503,6 +5289,18 @@ extension PlayViewController {
         if let currentPlayViewController {
             currentPlayViewController.updateFastforward(speed: speed)
         }
+    }
+    
+    /// Applies the in-game rear-touch switch to the running Vita view.
+    static func updatePSVRearTouch() {
+        guard let currentPlayViewController, currentPlayViewController.manicGame.isPSVCore else { return }
+        let enabled = currentPlayViewController.manicGame.getExtraBool(key: ExtraKey.psvEnableRearTouch.rawValue) ?? false
+        if enabled {
+            UIView.makeToast(message: R.string.localizable.psvRearTouch())
+        } else {
+            UIView.makeToast(message: R.string.localizable.psvRearTouchTurnedOff())
+        }
+        currentPlayViewController.psvCore?.rearTouchEnabled = enabled
     }
     
     static func saveSnapShot() {
@@ -4544,6 +5342,12 @@ extension PlayViewController {
     static func simBlowing() {
         if let currentPlayViewController {
             currentPlayViewController.simBlowing()
+        }
+    }
+
+    static func shakeAction() {
+        if let currentPlayViewController {
+            currentPlayViewController.sendShakeAction()
         }
     }
     

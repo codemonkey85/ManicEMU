@@ -338,22 +338,26 @@ extension ASListPageView {
                 }
                 
                 var top = hasHeader ? insetsTop : Self.sectionTopInsetsWithoutHeader
+#if !os(tvOS)
                 top += self.gapPreviewExtraTopInset(for: sectionIndex)
+#endif
                 
                 decorationItem.contentInsets = NSDirectionalEdgeInsets(top: top,
-                                                                       leading: Self.sectionHorizontalInsets,
+                                                                       leading: Self.sectionHorizontalInsets + self.listInsets.left,
                                                                        bottom: hasFooter ? insetsBottom + Self.sectionBottomInsetsWithFooter : 0,
-                                                                       trailing: Self.sectionHorizontalInsets)
+                                                                       trailing: Self.sectionHorizontalInsets + self.listInsets.right)
                 section.decorationItems = [decorationItem]
             }
             
             //contentInsets
             var topInset = hasHeader ? 0 : Self.sectionTopInsetsWithoutHeader
+#if !os(tvOS)
             topInset += self.gapPreviewExtraTopInset(for: sectionIndex)
+#endif
             section.contentInsets = NSDirectionalEdgeInsets(top: topInset,
-                                                            leading: Self.sectionHorizontalInsets,
+                                                            leading: Self.sectionHorizontalInsets + self.listInsets.left,
                                                             bottom: hasFooter ? Self.sectionBottomInsetsWithFooter : 0,
-                                                            trailing: Self.sectionHorizontalInsets)
+                                                            trailing: Self.sectionHorizontalInsets + self.listInsets.right)
             return section
         }, configuration: configuration)
         
@@ -486,7 +490,20 @@ extension ASListPageView {
         collectionEqualToTopViewBottom = nil
         
         if collectionView.superview == nil {
-            addSubview(collectionView)
+            // Tool and bottom may already be inserted, for example when safe-area
+            // insets are applied before the page is in a window. addSubview would
+            // place the list above them and take their taps.
+            let chrome = [toolView, bottomButton].compactMap { view -> UIView? in
+                guard let view, view.superview === self else { return nil }
+                return view
+            }
+            if let lowest = chrome.min(by: {
+                (subviews.firstIndex(of: $0) ?? 0) < (subviews.firstIndex(of: $1) ?? 0)
+            }) {
+                insertSubview(collectionView, belowSubview: lowest)
+            } else {
+                addSubview(collectionView)
+            }
         }
         collectionView.snp.remakeConstraints { make in
             make.leading.equalTo(enableSafeAreaLeftInsets ? safeAreaLayoutGuide : self).inset(listPage.pageInsets.left)
@@ -592,11 +609,10 @@ extension ASListPageView {
         let view = ensureBottomButton(with: bottom)
         if view.superview == nil {
             addSubview(view)
-            
         }
         
         view.snp.remakeConstraints { make in
-            if UIDevice.isPad || (UIDevice.isPhone && self.preferredLayoutStyle == .landscape) {
+            if UIDevice.isPad || UIDevice.isTV || (UIDevice.isPhone && self.preferredLayoutStyle == .landscape) {
                 make.width.equalTo(R.Size.ButtonMaxWidth)
                 make.centerX.equalToSuperview()
             } else {
@@ -626,7 +642,7 @@ extension ASListPageView {
             return bottomButton
         }
         let view = ASButtonView(bottom)
-        view.enableFocusEffects = false
+        view.focusEffectStyle = .roundCorner
         bottomButton = view
         return view
     }
@@ -802,7 +818,16 @@ extension ASListPageView {
             inputCell.setData(input: input)
             if didActionOccurred != nil {
                 inputCell.setActionCallback { [weak self] inputActionType in
-                    self?.didActionOccurred?(.inputItem(indexPath: indexPath, action: inputActionType))
+                    guard let self else { return }
+                    switch inputActionType {
+                    case .textChange(let text):
+                        self.storeInputText(text ?? "", at: indexPath)
+                    case .tapClear:
+                        self.storeInputText("", at: indexPath)
+                    case .tapReturn:
+                        break
+                    }
+                    self.didActionOccurred?(.inputItem(indexPath: indexPath, action: inputActionType))
                 }
             } else {
                 inputCell.setActionCallback(nil)
@@ -813,11 +838,21 @@ extension ASListPageView {
             customCell.setData(customView: view)
         }
     }
+
+    /// Input cells are reused while scrolling, so typed text has to live in the data source.
+    private func storeInputText(_ text: String, at indexPath: IndexPath) {
+        guard indexPath.section < listPage.sections.count,
+              indexPath.row < listPage.sections[indexPath.section].cells.count,
+              var input = listPage.sections[indexPath.section].cells[indexPath.row].inputValue else { return }
+        input.textAttributes.text = text
+        listPage.sections[indexPath.section].cells[indexPath.row] = .input(input)
+    }
     
     func updateSectionData(_ sectionData: ASListPage.Section, section: Int, reloadView: Bool = true) {
         guard section < listPage.sections.count else { return }
         
-        let oldCellCount = listPage.sections[section].cells.count
+        let oldSection = listPage.sections[section]
+        let oldCellCount = oldSection.cells.count
         listPage.sections[section] = sectionData
         
         guard reloadView else { return }
@@ -830,6 +865,10 @@ extension ASListPageView {
         }
         
         reconfigureVisibleCells(in: section)
+        
+        if oldSection.itemLayout != sectionData.itemLayout {
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
     }
     
     private func reconfigureVisibleCells(in section: Int) {
@@ -1232,7 +1271,7 @@ extension ASListPageView: SectionIndexViewDataSource, SectionIndexViewDelegate {
 }
 
 //MARK: - Reorder-related Functions
-extension ASListPageView: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
+extension ASListPageView {
     enum ReorderScope {
         case item
         case section
@@ -1256,9 +1295,11 @@ extension ASListPageView: UICollectionViewDragDelegate, UICollectionViewDropDele
                        sectionReorderDidUpdate: ((SectionReorderIntent) -> Bool)? = nil,
                        sectionDidReorder: ((SectionReorderIntent) -> Void)? = nil) {
         if enable {
+            #if !os(tvOS)
             collectionView.dragInteractionEnabled = true
             collectionView.dragDelegate = self
             collectionView.dropDelegate = self
+            #endif
             reorderScope = scope
             self.keepSupplementaryPlace = keepSupplementaryPlace
             self.beginReorder = beginReorder
@@ -1267,9 +1308,11 @@ extension ASListPageView: UICollectionViewDragDelegate, UICollectionViewDropDele
             self.sectionReorderDidUpdate = sectionReorderDidUpdate
             self.sectionDidReorder = sectionDidReorder
         } else {
+            #if !os(tvOS)
             collectionView.dragInteractionEnabled = false
             collectionView.dragDelegate = nil
             collectionView.dropDelegate = nil
+            #endif
             reorderScope = .item
             self.keepSupplementaryPlace = false
             self.beginReorder = nil
@@ -1278,10 +1321,15 @@ extension ASListPageView: UICollectionViewDragDelegate, UICollectionViewDropDele
             self.sectionReorderDidUpdate = nil
             self.sectionDidReorder = nil
             pendingItemIntent = nil
+            #if !os(tvOS)
             resetDragState()
+            #endif
         }
     }
-    
+}
+
+#if !os(tvOS)
+extension ASListPageView: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
         if reorderScope == .section {
             guard !sectionDragDidComplete else {
@@ -1786,6 +1834,7 @@ extension ASListPageView: UICollectionViewDragDelegate, UICollectionViewDropDele
         return section - 1
     }
 }
+#endif
 
 // MARK: - UIGestureRecognizerDelegate
 extension ASListPageView: UIGestureRecognizerDelegate {
